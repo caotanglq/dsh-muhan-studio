@@ -1,4 +1,6 @@
 import { XHS_DESIGN_STYLE_OPTIONS } from '../src/xhs-style-kits.js'
+import { XhsProofPanel } from './xhs-proof-panel.jsx'
+import { auditXhsDeck, readXhsPage, qualityPrompt, groupXhsWarnings } from './xhs-quality.js'
 import { balanceXhsArtboard } from './xhs-card-balance.js'
 import { fitGrid, fitPreview } from './xhs-editor-model.js'
 import React from 'react'
@@ -986,6 +988,7 @@ function resolveShadowTarget(event, rootEl) {
 
 function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, themeVars, styleText, fallbackStyleText = '', onArtboardReady }) {
   const hostRef = React.useRef(null)
+  const trackArtboard = Boolean(onArtboardReady)
   const onReadyRef = React.useRef(onArtboardReady)
   onReadyRef.current = onArtboardReady
 
@@ -1016,7 +1019,7 @@ function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, 
       rootEl.style.cssText = cssVars
     }
     const combinedHtml = decorSvg ? `${decorSvg}${html}` : html
-    if (rootEl.dataset.renderedHtml !== combinedHtml) {
+    if (rootEl.dataset.renderedHtml !== combinedHtml || rootEl.dataset.fallbackApplied === '1') {
       rootEl.innerHTML = resolveHtmlAssetUrls(combinedHtml)
       rootEl.dataset.renderedHtml = combinedHtml
       rootEl.dataset.fallbackApplied = '0'
@@ -1049,7 +1052,7 @@ function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, 
     rootEl.addEventListener('load', balance, true)
     onReadyRef.current?.(rootEl)
     return () => rootEl.removeEventListener('load', balance, true)
-  }, [html, fallbackHtml, decorSvg, className, themeVars, styleText, fallbackStyleText])
+  }, [html, fallbackHtml, decorSvg, className, themeVars, styleText, fallbackStyleText, trackArtboard])
 
   React.useLayoutEffect(() => () => {
     onReadyRef.current?.(null)
@@ -1184,6 +1187,44 @@ function XeIcon({ d, size = 15 }) {
   )
 }
 
+function usePageQuality(draft, refs, stageMode, zoom, palette, comparedRuns) {
+  const [snapshot, setSnapshot] = React.useState(null)
+  React.useEffect(() => {
+    if (!draft) {
+      setSnapshot(null)
+      return
+    }
+    const roots = draft.cards.map((_, index) => refs.current[index])
+    let disposed = false
+    let timeout
+    const schedule = () => {
+      if (disposed) return
+      clearTimeout(timeout)
+      timeout = setTimeout(() => {
+        const pages = roots.map(root => root?.isConnected ? readXhsPage(root) : null)
+        const report = auditXhsDeck(draft.cards, pages)
+        setSnapshot({ draft, report })
+      }, 120)
+    }
+    for (const root of roots) {
+      root?.addEventListener('load', schedule, true)
+      root?.addEventListener('error', schedule, true)
+    }
+    schedule()
+    document.fonts?.ready.then(schedule)
+    return () => {
+      disposed = true
+      clearTimeout(timeout)
+      for (const root of roots) {
+        root?.removeEventListener('load', schedule, true)
+        root?.removeEventListener('error', schedule, true)
+      }
+    }
+  }, [draft, refs, stageMode, zoom, palette, comparedRuns])
+  if (!draft) return null
+  return snapshot?.draft === draft ? snapshot.report : { pending: true, pages: [] }
+}
+
 function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   const deriveDrafts = useStudio(s => s.deriveDrafts)
   const dismissedXhsErrors = useStudio(s => s.dismissedXhsErrors)
@@ -1277,7 +1318,6 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   const { mounted: historyPopoverMounted, closing: historyPopoverClosing } = usePresence(historyPopoverOpen)
   const { mounted: paletteMounted, closing: paletteClosing } = usePresence(paletteOpen)
   const { mounted: exportMenuMounted, closing: exportMenuClosing } = usePresence(exportMenuOpen)
-  const { mounted: warningsMounted, closing: warningsClosing } = usePresence(Boolean(warningsOpen && record?.warnings?.length))
   const { mounted: redesignConfirmMounted, closing: redesignConfirmClosing, value: activeRedesignConfirm } = usePresenceValue(redesignConfirm)
   const { mounted: runDeleteMounted, closing: runDeleteClosing, value: activeRunDelete } = usePresenceValue(runDeleteConfirm)
 
@@ -1662,6 +1702,20 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   const [repair, setRepair] = React.useState(null)
   const repairGuard = React.useRef(null)
   React.useEffect(() => () => { repairGuard.current = null }, [article.id, activeRunId])
+  const activeVisible = stageMode !== 'compare' || comparedRuns.some(run => run.id === activeRunId)
+  const freeDesign = activeVisible && cards.length > 0 && !XHS_DESIGN_STYLE_OPTIONS.some(option =>
+    option.id !== 'auto' && option.designPrompt === draft.designPrompt?.trim())
+  const quality = usePageQuality(freeDesign && !xhsJob ? draft : null, artboardRefs, stageMode, zoom, palette, comparedRuns)
+  const pageIssues = index => quality?.pages.find(p => p.index === index)?.issues
+  const qualityMark = index => {
+    const issues = pageIssues(index)
+    if (!issues?.length || !cards[index]?.html) return null
+    const tip = issues.map(issue => issue.label).join('、')
+    return <span className={`ws-xq-mark ${issues.some(issue => issue.critical) ? 'is-critical' : ''}`} title={tip} aria-label={tip} />
+  }
+  const adviceGroups = React.useMemo(() => groupXhsWarnings(record?.warnings || [], record?.payload?.cards || []), [record])
+  const hasAdvice = Boolean(quality || adviceGroups.length)
+  const { mounted: warningsMounted, closing: warningsClosing } = usePresence(warningsOpen && hasAdvice)
   const missingPages = xhsJob ? [] : cards.flatMap((card, i) => card?.html ? [] : [i])
   const repairable = missingPages.filter(i => record?.payload?.cards?.[i] &&
     !record.payload.cards[i].html && !hasUnsavedXhsCardDraft(record, draftEntry, i))
@@ -2632,7 +2686,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                 {repair ? `补绘第 ${repair.page} 页…` : singleRepair && repairable.length ? `补绘第 ${repairable[0] + 1} 页` : `一键补绘 · ${repairable.length || missingPages.length} 页`}
               </button>
             )}
-            {record?.warnings?.length ? (
+            {hasAdvice ? (
               <button
                 ref={warningsTriggerRef}
                 type="button"
@@ -2640,7 +2694,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                 aria-expanded={warningsOpen}
                 onClick={() => setWarningsOpen(v => !v)}
               >
-                {record.warnings.length} 条建议
+                {quality ? (quality.pending ? '质检中…' : quality.pages.length ? `质检 · ${quality.pages.length} 页待核对` : '质检完成') : `${adviceGroups.length} 组建议`}
               </button>
             ) : null}
 
@@ -3152,38 +3206,19 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                 </div>
               ) : null}
 
-              {warningsMounted && record?.warnings?.length ? (
-                <div ref={warningsPopoverRef} className={`ws-cd-warnings-popover ws-cd-hud-scrollable${warningsClosing ? ' is-closing' : ''}`} role="status">
-                  <div className="ws-cd-warnings-head">
-                    <span>排版建议（可选，不影响导出）</span>
-                    <button type="button" className="ws-cd-icon-btn" aria-label="关闭建议" onClick={() => setWarningsOpen(false)}>×</button>
-                  </div>
-                  <ul>
-                    {record.warnings.map(w => {
-                      const pageMatch = /第\s*(\d+)\s*页/.exec(w)
-                      const pageIdx = pageMatch ? Number(pageMatch[1]) - 1 : -1
-                      return (
-                        <li key={w} style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <span>{w}</span>
-                          {pageIdx >= 0 && pageIdx < cards.length ? (
-                            <button
-                              type="button"
-                              className="ws-link"
-                              style={{ fontSize: '11.5px' }}
-                              onClick={() => {
-                                setSelectedIndex(pageIdx)
-                                setPanelMode('card')
-                                setInspectorOpen(true)
-                                setWarningsOpen(false)
-                              }}
-                            >
-                              定位到第 {pageIdx + 1} 页
-                            </button>
-                          ) : null}
-                        </li>
-                      )
-                    })}
-                  </ul>
+              {warningsMounted && hasAdvice ? (
+                <div ref={warningsPopoverRef} className={`ws-cd-warnings-popover ws-cd-hud-scrollable${warningsClosing ? ' is-closing' : ''}`} role="dialog" aria-label="版面质检">
+                  <XhsProofPanel key={activeRunId} report={quality} groups={adviceGroups} cards={cards}
+                    close={() => { setWarningsOpen(false); warningsTriggerRef.current?.focus() }}
+                    inspect={index => { setWarningsOpen(false); openLightbox(index) }}
+                    edit={index => {
+                      setSelectedIndex(index)
+                      setSelectedElId('root')
+                      setPanelMode('card')
+                      setInspectorOpen(true)
+                      setWarningsOpen(false)
+                    }}
+                  />
                 </div>
               ) : null}
             </div>
@@ -3472,6 +3507,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                                     }}
                                     title="双击放大检视，按上下方向键可切换风格对比同页"
                                   >
+                                    {isActiveRun && qualityMark(index)}
                                     {!card.html && !isCardPending && !(isActiveRun && xhsJob) && <span className="ws-xe-missing" title="此页未完成 AI 精绘，正在使用打底模板">精绘未完成</span>}
                                     <span className="ws-cd-card-title" title={`${pageNo} ${card.heading || CARD_KIND_LABELS[card.kind] || card.kind}`}>
                                       {pageNo} {CARD_KIND_LABELS[card.kind] ?? card.kind}{card.heading ? ` · ${card.heading}` : ''}
@@ -3664,6 +3700,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                               }}
                               title="双击放大检视"
                             >
+                              {qualityMark(index)}
                               {!card.html && !xhsJob && <span className="ws-xe-missing" title="此页未完成 AI 精绘，正在使用打底模板">精绘未完成</span>}
                               <span className="ws-cd-card-title" title={`${pageNo} ${card.heading || CARD_KIND_LABELS[card.kind] || card.kind}`}>
                                 <b className="ws-cd-card-no">{pageNo}</b> {card.heading || CARD_KIND_LABELS[card.kind] || card.kind}
@@ -4471,6 +4508,12 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
           const redesignBody = (
             <>
               <span className="ws-xe-panel-hint">只改这一页，其他页不动</span>
+              {selectedCard.html && pageIssues(safeSelected)?.length && !cardPrompt && (
+                <button type="button" className="ws-link" disabled={busy || archived}
+                  onClick={() => setCardPrompt(qualityPrompt(pageIssues(safeSelected)))}>
+                  填入质检建议
+                </button>
+              )}
               <textarea
                 rows={3}
                 aria-label="这一页想怎么改"

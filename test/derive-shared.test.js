@@ -628,3 +628,21 @@ body { display: none; }
 test('卡片组件直接子元素的字号规则在清洗后仍然生效', () => {
   assert.match(sanitizeXhsCss('.panel > p { font-size: 30px }'), /\.xhs-artboard \.panel > p \{ font-size:30px;/)
 })
+
+test('数字核对忽略实际页码，保留日期、比例和其他数字', () => {
+  const cards = Array.from({ length:5 }, (_, i) => ({
+    kind:i === 0 ? 'cover' : 'list', heading:'测试', lines:['图文排版','正文校对'],
+    html:`<span>卷首 · 0${i+1} / 05</span><p>测试</p>`,
+  }))
+  cards[1].html += '<p>活动日期 02/05</p>'
+  cards[2].html += '<span>04 / 12</span>'
+  cards[3].html += '<p>增长 127%</p>'
+  const { warnings } = normalizeXhs({
+    cards, title:'测试', tags:['排版','图文','测试'], body:'这是一段关于图文排版的真实记录，如何校对数字和正文。'.repeat(4),
+  }, { blockIds:[], sourceText:'测试图文排版正文校对' })
+  assert.deepEqual(warnings.filter(w => w.includes('原文没有的数字')), [
+    '第 2 页卡片出现原文没有的数字：02、05',
+    '第 3 页卡片出现原文没有的数字：04、12',
+    '第 4 页卡片出现原文没有的数字：127%',
+  ])
+})

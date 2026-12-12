@@ -181,7 +181,8 @@ async function prepareHtmlArtboard(card, opts, animations) {
   await hydrateArtboardImages()
 
   const measurementHost = document.createElement('div')
-  measurementHost.style.cssText = 'position:fixed;left:-20000px;top:0;visibility:hidden'
+  // Hide the measurement host without passing visibility:hidden to all card text.
+  measurementHost.style.cssText = 'position:fixed;left:-20000px;top:0;opacity:0;pointer-events:none'
   const shadow = measurementHost.attachShadow({ mode: 'open' })
   shadow.appendChild(host)
   document.body.appendChild(measurementHost)

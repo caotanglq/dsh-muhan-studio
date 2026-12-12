@@ -2639,6 +2639,7 @@ function synthesizeEndHtml(card, { index, total, author }) {
 
 export function resolveArtboardClassName(card, options) {
   const kit = resolveXhsStyleKit(options?.designPrompt, options?.artDirection)
+  if (!kit && card?.html && (card.heading || card.lines?.length)) return 'xhs-artboard is-free'
   return kit?.id === 'monocle' ? 'xhs-artboard is-monocle' : 'xhs-artboard'
 }
 

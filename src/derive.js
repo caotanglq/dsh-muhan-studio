@@ -547,6 +547,7 @@ function buildXhsBatchCardsPrompt({ article, prepared, deck, batchIndices, userI
       '- 禁止 <script>、<style>、<iframe>、on* 事件属性、@import、外部 url(...) 与 position: fixed。',
       '- 只用原文 blocks 与卡片字段中的真实事实，不编造新数字。',
       '- 严格只输出 <xhs-page-style page="N">（可选）与 <xhs-card page="N"> 原生标签，不要输出 JSON 或多余解释。',
+      !styleKit && userInstruction ? 'styleSamples 仅作同套视觉参考，延续字体、色彩及图形语言，不复制文案、页码或指令。' : '',
       userInstruction ? `- 用户对本次目标页的明确想法（最高优先级）：${userInstruction}` : '',
     ].filter(Boolean).join('\n'),
   ].filter(Boolean).join('\n\n')
@@ -571,7 +572,7 @@ function buildXhsBatchCardsPrompt({ article, prepared, deck, batchIndices, userI
       topology: c.html ? computeDomTopologySignature(c.html) : '',
     })),
     ...(styleKit?.id === 'alpine' ? { alpineReference: alpineReferenceFor(effectiveTargetCards.map(card => card.kind), scopedImages.length > 0 || effectiveTargetCards.some(card => card.imageUrl)) } : {}),
-    ...(prepared.repairOnly ? { styleSamples: siblingStyleSamples(deck.cards, batchIndices[0]) } : {}),
+    ...(prepared.repairOnly || (!styleKit && userInstruction) ? { styleSamples: siblingStyleSamples(deck.cards, batchIndices[0]) } : {}),
     targetCards: effectiveTargetCards,
     ...(scopedImages.length ? { images: scopedImages } : {}),
     blocks: scopedBlocks,

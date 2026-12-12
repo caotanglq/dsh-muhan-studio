@@ -76,7 +76,7 @@ async function topbar() {
 
 test('工具栏一行：版本、配色、换个风格、建议、笔记文案、导出', async () => {
   const bar = await topbar()
-  for (const t of ['第 {activeRunOrder} 套', '换个风格', '条建议', '笔记文案', '导出', '有未保存的修改', '保存修改', '下载全部图片（.zip）', '复制笔记文案', '正在设计…']) {
+  for (const t of ['第 {activeRunOrder} 套', '换个风格', '组建议', '笔记文案', '导出', '有未保存的修改', '保存修改', '下载全部图片（.zip）', '复制笔记文案', '正在设计…']) {
     assert.ok(bar.includes(t), t)
   }
   for (const t of ['单行 (', '单页 (', '对比 (', '+ 再生成一套', '展开属性面板', '复制文案', '⚠']) {
@@ -195,7 +195,9 @@ test('生成后编辑器整体无 emoji 和英文标签', async () => {
   assert.ok(start > 0 && end > start)
   const body = s.slice(start, end)
   assert.doesNotMatch(body, /✨|⚠|✓ |✂️|🗑|↖|✋|⊡|🖼|⤢|\bProperties\b|\bTweaks\b|Live Knobs|\(Layers\)|Text style/)
-  assert.ok(body.includes('排版建议（可选，不影响导出）'))
+  assert.ok(body.includes('<XhsProofPanel'))
+  const proof = await readFile(new URL('../client/xhs-proof-panel.jsx', import.meta.url), 'utf8')
+  for (const label of ['版面质检', '当前排版', '生成建议', '不影响导出', '看大图', '调整']) assert.ok(proof.includes(label), label)
   // 对比视图卡片头不再用文字符号当图标
   const cmp = body.slice(body.indexOf('ws-cd-compare-stack'), body.indexOf('ws-cd-compare-row-head'))
   assert.ok(body.includes('ws-cd-compare-row'))

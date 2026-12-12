@@ -191,6 +191,48 @@ function measureEndMountainGap(root) {
   return Math.round(mtnTop - lowest)
 }
 
+// An invisible text layer still contributes to textContent and scrollHeight.
+// Only substitute a fallback when the whole copy has disappeared.
+function hasPaintedCopy(root, board) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  while (walker.nextNode()) {
+    const node = walker.currentNode
+    const el = node.parentElement
+    if (!node.textContent.trim() || el.closest('style,script,[data-xhs-decor],.xhs-ambient-decor')) continue
+    const svg = el.closest('svg')
+    if (svg && !el.closest('text')) continue
+    const cs = getComputedStyle(el)
+    const paint = svg ? cs.fill : cs.webkitTextFillColor || cs.color
+    if (cs.visibility !== 'visible' || paint === 'none' ||
+        (/^rgba\(.*,[ ]*0\)$/.test(paint) && cs.backgroundClip !== 'text')) continue
+    let opacity = 1
+    let { left, right, top, bottom } = board
+    for (let p = el; p && p !== root; p = p.parentElement) {
+      const style = getComputedStyle(p)
+      opacity *= Number(style.opacity)
+      if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+        const clip = p.getBoundingClientRect()
+        if (style.overflowX !== 'visible') {
+          left = Math.max(left, clip.left)
+          right = Math.min(right, clip.right)
+        }
+        if (style.overflowY !== 'visible') {
+          top = Math.max(top, clip.top)
+          bottom = Math.min(bottom, clip.bottom)
+        }
+      }
+    }
+    if (opacity < .05) continue
+    range.selectNodeContents(node)
+    for (const r of range.getClientRects()) {
+      if (r.width && r.height && right > left && bottom > top && r.right > left && r.left < right &&
+          r.top < bottom && r.bottom > top) return true
+    }
+  }
+  return false
+}
+
 function validateXhsArtboard(root, main) {
   const board = root.getBoundingClientRect()
   const scale = board.height / 1440 || 1
@@ -251,10 +293,13 @@ function validateXhsArtboard(root, main) {
 
   const isAlpine = Boolean(root.querySelector('.ap-layout'))
   const hasVisibleContent = root.textContent.trim().length > 0 || Boolean(root.querySelector('img, svg:not([data-xhs-decor])'))
+  const invisible = root.classList.contains('is-free') && board.height > 0 &&
+    !root.querySelector('img') && !hasPaintedCopy(root, board)
+  if (invisible) violations.push('missing_copy')
   const ok = violations.length === 0
   return {
     ok,
-    shouldFallback: !hasVisibleContent || (isAlpine && !ok),
+    shouldFallback: invisible || !hasVisibleContent || (isAlpine && !ok),
     violations,
     metrics: {
       scrollWidth,
@@ -470,7 +515,13 @@ export function balanceXhsArtboard(root, sheet) {
   }
   measuredNodes = nodes
   let best = measure(root, nodes)
-  if (!best || best.score < 16000 || !sizes.size) {
+  // Try a restrained type correction even if there is no large empty band.
+  const smallBody = root.classList.contains('is-free') && best && best.overflow <= 1
+    ? [...sizes].filter(([el, size]) => size < 22 && el.matches('p,li,dd,blockquote') &&
+        el.textContent.trim().length >= 10 && !el.children.length &&
+        ['static', 'relative'].includes(getComputedStyle(el).position))
+    : []
+  if (!best || (best.score < 16000 && !smallBody.length) || !sizes.size) {
     return applyFinal(fitRules)
   }
   const maxOverflow = Math.max(1, best.overflow + 1)
@@ -481,8 +532,22 @@ export function balanceXhsArtboard(root, sheet) {
     (el.scrollHeight > el.clientHeight + 3 || el.scrollWidth > el.clientWidth + 3) &&
     /hidden|clip|auto|scroll/.test(getComputedStyle(el).overflow))
   let accepted = fitRules
+  if (smallBody.length) {
+    const heights = smallBody.map(([el]) => el.offsetHeight)
+    sheet.textContent = fitRules + smallBody.map(([el]) => paths.get(el) + '{font-size:22px!important}').join('\n')
+    const next = measure(root, nodes)
+    if (next && next.overflow <= 1 && measureOverflow() <= 1 && !hasNewClip() &&
+        smallBody.every(([el], i) => el.offsetHeight === heights[i] && el.scrollHeight <= el.clientHeight + 1 &&
+          el.scrollWidth <= el.clientWidth + 1 && parseFloat(getComputedStyle(el).lineHeight) >= 26)) {
+      accepted = sheet.textContent
+      best = next
+      for (const [el] of smallBody) sizes.set(el, 22)
+    }
+    if (best.score < 16000) return applyFinal(accepted)
+  }
+  const sizeBase = accepted
   for (const factor of [1.12, 1.22]) {
-    sheet.textContent = fitRules + [...sizes].map(([el, size]) =>
+    sheet.textContent = sizeBase + [...sizes].map(([el, size]) =>
       paths.get(el) + '{font-size:' + Math.min(38, size * factor) + 'px!important;line-height:1.45!important}'
     ).join('\n')
     const next = measure(root, nodes)

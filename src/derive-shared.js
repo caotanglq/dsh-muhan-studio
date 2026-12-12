@@ -750,6 +750,15 @@ export function parseXhsDeckMarkup(rawText) {
   return base
 }
 
+// A folio is a standalone label matching this page and the actual deck size.
+// Preserve ratios, dates, and the same digits in the author's body copy.
+export function xhsFactText(html, page, count) {
+  if (!html) return ''
+  const clean = html.replace(/(^|>|\n|[·|｜])([ \t]*)(\d{1,2})\s*[/／]\s*(\d{1,2})(?=[ \t]*(?:<|\n|$))/g,
+    (match, prefix, space, n, total) => Number(n) === page && Number(total) === count ? prefix + space : match)
+  return stripHtmlToText(clean)
+}
+
 export function stripHtmlToText(html) {
   if (typeof html !== 'string' || !html) return ''
   return html
@@ -1248,7 +1257,7 @@ export function normalizeXhs(raw, { blockIds = [], sourceText = '', status = 502
     }
 
     if (sourceText) {
-      const htmlText = html ? stripHtmlToText(html) : ''
+      const htmlText = xhsFactText(html, page, raw.cards.length)
       if (kind === 'quote') {
         let quoteBody = lines.join(' ')
         if (html) {
