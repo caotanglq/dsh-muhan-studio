@@ -3105,6 +3105,8 @@ export async function route(deps, req, res) {
       jobs.add(lockKey)
       try {
         await redesignXhsCard(ctx, store, {
+          repairOnly: body.repairOnly === true,
+          runId: typeof body.runId === 'string' ? body.runId : '',
           id: article.id,
           cardIndex,
           cardPrompt: typeof body.cardPrompt === 'string' ? body.cardPrompt : '',

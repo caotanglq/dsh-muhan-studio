@@ -957,6 +957,7 @@ export async function generateDerivative({
 }
 
 export async function redesignXhsCard({
+  repairOnly = false,
   id,
   cardIndex,
   cardPrompt = '',
@@ -994,6 +995,7 @@ export async function redesignXhsCard({
   setState({ pending: `derive/xhs/card/${cardIndex}` })
   try {
     const data = await postJson('derive/redesign-card', {
+      ...(repairOnly ? { repairOnly, runId: activeRunId } : {}),
       id: targetId,
       cardIndex,
       cardPrompt: String(cardPrompt ?? ''),

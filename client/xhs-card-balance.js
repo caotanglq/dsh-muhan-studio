@@ -1,6 +1,6 @@
 // Measure ink rather than panel backgrounds: a tall, nearly empty grid cell
 // otherwise looks indistinguishable from a full illustration.
-function measure(root, nodes) {
+function measure(root, nodes, checkGap = false) {
   const board = root.getBoundingClientRect()
   const scale = board.height / 1440
   if (!scale) return null
@@ -34,7 +34,15 @@ function measure(root, nodes) {
     }
     score += Math.max(0, 1280 - end) ** 2
   }
-  return { score, overflow }
+  if (!checkGap) return { score, overflow }
+  const rows = lanes.flat().sort((a, b) => a[0] - b[0])
+  let bottom = 0
+  let wideGap = false
+  for (const [start, end] of rows) {
+    if (bottom > 0 && start - bottom >= 320 && start <= 1440) wideGap = true
+    bottom = Math.max(bottom, end)
+  }
+  return { score, overflow, wideGap }
 }
 
 function parseRgba(str) {
@@ -315,6 +323,35 @@ function journalFlowRules(main, paths) {
   return rules.join('\n')
 }
 
+// A full-height illustration can hide a large empty band from the ink score.
+// Use the actual gap between the copy and the next section or anchored artwork.
+function illustratedFlowRules(root, paths) {
+  const scale = root.getBoundingClientRect().height / 1440
+  if (!scale) return ''
+  const rules = []
+  for (const svg of root.querySelectorAll('main > svg, main > figure > svg')) {
+    if (getComputedStyle(svg).position !== 'absolute' || svg.clientWidth < 600 || svg.querySelector('text')) continue
+    const box = svg.parentElement
+    const figure = box.matches('figure')
+    const before = figure ? box.querySelector('figcaption') : box.lastElementChild?.previousElementSibling
+    const after = figure ? svg : box.lastElementChild
+    if (!before || before === svg || !before.textContent.trim() || !after) continue
+    const gap = (after.getBoundingClientRect().top - before.getBoundingClientRect().bottom) / scale
+    if (gap < 210) continue
+    const main = box.closest('main')
+    if (main.querySelector('img,table') || getComputedStyle(main).flexDirection !== 'column') continue
+    for (const el of main.querySelectorAll('p,figcaption')) {
+      const size = parseFloat(getComputedStyle(el).fontSize)
+      if (size < 20 || size > 34 || el.textContent.length < 8) continue
+      const target = Math.min(el === before && figure ? 40 : 32, size * 1.32)
+      if (target > size) rules.push(paths.get(el) + '{font-size:' + target + 'px!important;line-height:1.55!important}')
+    }
+    if (figure) rules.push(paths.get(before) + '{padding-top:' + Math.min(112, gap * .3) + 'px!important}')
+    else rules.push(paths.get(svg) + '{top:auto!important;height:65%!important;bottom:0!important}')
+  }
+  return rules.join('\n')
+}
+
 export function balanceXhsArtboard(root, sheet) {
   sheet.textContent = ''
   const alpine = Boolean(root.querySelector('.ap-layout'))
@@ -353,7 +390,14 @@ export function balanceXhsArtboard(root, sheet) {
     paths.set(el, paths.get(el.parentElement) + ' > :nth-child(' + index + ')')
   }
   const journal = root.classList.contains('is-monocle')
-  const flowRules = journal ? journalFlowRules(main, paths) : ''
+  let flowRules = journal ? journalFlowRules(main, paths) : illustratedFlowRules(root, paths)
+  if (!journal && flowRules) {
+    sheet.textContent = flowRules
+    if (measureOverflow() > 3 || elements.some(el => el.matches('main,figure,p,figcaption') &&
+        (el.scrollWidth > el.clientWidth + 3 || el.scrollHeight > el.clientHeight + 3))) {
+      sheet.textContent = flowRules = ''
+    }
+  }
   let fitRules = flowRules
   if (flowRules) sheet.textContent = flowRules
   if (measureOverflow() > 3) {
@@ -388,13 +432,18 @@ export function balanceXhsArtboard(root, sheet) {
     }
   }
 
+  let measuredNodes
   const applyFinal = rules => {
     sheet.textContent = rules
     const contrastRules = buildContrastGuardCss(root, elements, paths)
     if (contrastRules) sheet.textContent = (rules ? rules + '\n' : '') + contrastRules
-    return validateXhsArtboard(root, main)
+    const report = validateXhsArtboard(root, main)
+    if (measuredNodes) report.metrics.wideGap = Boolean(measure(root, measuredNodes, true)?.wideGap)
+    return report
   }
 
+  // The scroll reserves a landscape between text blocks, not an empty gap.
+  if (directMain?.classList.contains('ss-page')) return applyFinal(fitRules)
   if (alpine && root.querySelector('.p1-scene, .p7-mountain, .p8-mountain, [class*="-mountain"], .p5-slope')) {
     return applyFinal(fitRules)
   }
@@ -419,6 +468,7 @@ export function balanceXhsArtboard(root, sheet) {
     if (size >= 12 && size < 42 && text.length >= 5 &&
         !el.closest('header,.cd-header,footer,.cd-footer') && !el.style.fontSize) sizes.set(el, size)
   }
+  measuredNodes = nodes
   let best = measure(root, nodes)
   if (!best || best.score < 16000 || !sizes.size) {
     return applyFinal(fitRules)

@@ -4432,7 +4432,6 @@ body[data-ds-dark-theme] .ws-lp-tip {
 .ws-cd-compare-row-head strong { font-size: 13px; color: var(--ink); font-weight: 700; }
 .ws-cd-compare-row-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .ws-cd-compare-row-actions .ws-btn { padding: 3px 9px; font-size: 11.5px; min-height: 25px; }
-.ws-cd-lightbox-runs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
 body:has(.ws-xhs-studio) .ws-toast { bottom: 68px; }
 
 /* Claude Design 无限画布视口 */
@@ -4763,8 +4762,87 @@ body:has(.ws-xhs-studio) .ws-toast { bottom: 68px; }
 .ws-derive-img-btn.is-on { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent); color: var(--ink); }
 .ws-derive-img-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .ws-derive-img-status { font-size: 11px; color: var(--ink2); }
-.ws-derive-lightbox { max-width: 600px; }
-.ws-derive-lightbox-body { display: flex; align-items: center; justify-content: center; padding: 14px; border-radius: var(--r-md); background: var(--panel); border: 1px solid var(--line); min-height: 320px; overflow: auto; }
+/* The preview owns its available height. Only the edition index scrolls. */
+.ws-lb-scrim { container: lb / size; padding: calc(12px + min(var(--dsh-frame-leading-clearance, 0px), 1px) * 36) 12px 12px; }
+.ws-dialog.ws-derive-lightbox {
+  --lb-rail: 0px;
+  display: grid;
+  grid-template-columns: var(--lb-rail) minmax(0, 1fr);
+  grid-template-rows: 52px minmax(0, 1fr) 58px;
+  gap: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  max-width: calc(var(--lb-rail) + clamp(440px, 75cqh, 900px));
+  overflow: hidden;
+  color: var(--ink);
+  background: var(--card);
+}
+.ws-lb-head, .ws-lb-foot { grid-column: 2; display: flex; align-items: center; min-width: 0; padding: 0 15px; gap: 8px; }
+.ws-lb-head { grid-row: 1; border-bottom: 1px solid var(--line); }
+.ws-lb-head strong, .ws-lb-head select { min-width: 0; flex: 1; font-size: 14px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-lb-head select { display: none; border: 0; color: var(--ink); background: var(--card); font-family: inherit; }
+.ws-lb-kind { font-size: 12px; color: var(--ink2); white-space: nowrap; }
+.ws-derive-lightbox-body {
+  grid-area: 2 / 2;
+  min-height: 0; min-width: 0; overflow: hidden;
+  padding: clamp(10px, 2cqh, 22px);
+  background: radial-gradient(ellipse at 50% 40%, var(--panel), color-mix(in srgb, var(--ink) 6%, var(--panel)));
+}
+.ws-lb-stage { width: 100%; height: 100%; display: grid; place-items: center; grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.ws-lb-stage .ws-cd-viewport { border: none; border-radius: 2px; box-shadow: 0 0 0 1px rgb(0 0 0 / .065), 0 3px 7px rgb(0 0 0 / .06), 0 12px 28px rgb(0 0 0 / .09); }
+.ws-lb-foot { grid-row: 3; border-top: 1px solid var(--line); }
+.ws-lb-foot .ws-btn { min-height: 33px; padding-inline: 12px; }
+.ws-lb-icon {
+  display: grid; place-items: center; flex: none; width: 32px; height: 32px;
+  color: var(--ink); cursor: pointer; border: none; border-radius: 50%; background: transparent;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+.ws-lb-icon:disabled { opacity: .28; cursor: default; }
+.ws-lb-icon:enabled:hover { color: var(--accent); background: var(--accent-soft); }
+.ws-lb-page { color: var(--ink2); font: 12px/1.2 ui-monospace, monospace; white-space: nowrap; }
+.ws-lb-page b { font-size: 14px; color: var(--ink); }
+.ws-derive-lightbox.has-editions { --lb-rail: clamp(202px, 24cqw, 248px); }
+.ws-lb-editions {
+  grid-area: 1 / 1 / -1 / 2; min-height: 0; min-width: 0;
+  display: grid; grid-template-rows: 52px minmax(0, 1fr) 58px;
+  background: var(--card); border-right: 1px solid var(--line);
+}
+.ws-lb-title, .ws-lb-keys { display: flex; align-items: center; padding: 0 16px; }
+.ws-lb-title { justify-content: space-between; letter-spacing: .08em; font-size: 14px; font-weight: 650; border-bottom: 1px solid var(--line); }
+.ws-lb-title span { font: 12px ui-monospace, monospace; color: var(--ink2); }
+.ws-lb-keys { font-size: 11px; color: var(--ink2); border-top: 1px solid var(--line); white-space: nowrap; }
+.ws-cd-lightbox-runs { position: relative; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 10px; }
+.ws-lb-edition {
+  display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px;
+  font: inherit; color: var(--ink); text-align: left; background: transparent;
+  cursor: pointer; border: 0; border-radius: 9px; transition: background var(--dur-fast);
+}
+.ws-lb-edition + .ws-lb-edition { margin-top: 4px; }
+.ws-lb-edition:hover { background: var(--hover); }
+.ws-lb-edition[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.ws-lb-edition .ws-cd-history-cover { width: 39px; height: 52px; border-radius: 2px; }
+.ws-lb-edition .ws-cd-scale-layer { transform: scale(calc(39 / 1080)); }
+.ws-lb-edition > span { min-width: 0; display: grid; gap: 4px; }
+.ws-lb-edition small { font-size: 11px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.ws-lb-edition b { font-size: 13px; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.ws-derive-lightbox :is(button, select):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@container lb (max-width: 679px) {
+  .ws-derive-lightbox.has-editions { --lb-rail: 0px; }
+  .ws-lb-editions, .has-editions .ws-lb-head strong { display: none; }
+  .has-editions .ws-lb-head select { display: block; }
+}
+@container lb (max-width: 430px) {
+  .ws-lb-head, .ws-lb-foot { padding-inline: 6px; gap: 3px; }
+  .ws-lb-foot .ws-btn { font-size: 12px; padding-inline: 6px; }
+  .ws-lb-icon { width: 28px; }
+  .ws-lb-kind { display: none; }
+}
+@container lb (max-height: 540px) {
+  .ws-dialog.ws-derive-lightbox, .ws-lb-editions { grid-template-rows: 40px minmax(0, 1fr) 44px; }
+  .ws-derive-lightbox-body { padding: 6px; }
+}
+
 .ws-derive-dirty-tag { margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--update) 18%, var(--card)); color: var(--update); font-size: 11px; font-weight: 600; }
 .ws-derive-tab-dot { display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--update); vertical-align: middle; }
 .ws-derive-thumb-fail { color: var(--bad); font-size: 12px; font-weight: 600; }
@@ -8416,6 +8494,17 @@ body[data-ds-dark-theme] .ws-root .ws-ex-taboo-text {
   cursor: pointer;
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
+.ws-style-gallery .ws-style-card[data-style="auto"] {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+}
+.ws-style-card[data-style="auto"] .ws-style-thumb-frame { display: none; }
+.ws-style-card[data-style="auto"]::before { content: "✦"; color: var(--primary); }
+.ws-style-card[data-style="auto"].is-on::after { content: "✓"; margin-left: auto; color: var(--primary); }
+.ws-style-auto-note { font-size: 12px; color: var(--ink2); }
 .ws-style-gallery .ws-style-card:hover:not(:disabled):not(.is-on) {
   border-color: color-mix(in srgb, var(--ink) 28%, var(--line));
   transform: translateY(-1px);
@@ -24450,4 +24539,15 @@ body[data-ds-dark-theme] .ws-root:is([data-ui-skin="landscape"], [data-ui-skin="
 }
 .ws-root[data-ui-skin="orbit"] :is(.ws-home-when, .ws-lib-date, .ws-ed-meta) {
   font-variant-numeric: tabular-nums; letter-spacing: .025em;
+}
+
+/* Preview-only notices stay outside the exported artboard. */
+.ws-xe-btn.ws-xe-repair, .ws-xe-missing {
+  color: var(--ink); background: color-mix(in srgb, #eaa235 15%, var(--card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #eaa235 44%, transparent);
+}
+.ws-xe-missing { white-space: nowrap; font-size: 10px; padding: 2px 5px; border-radius: 4px; font-weight: 650; }
+.ws-cd-card-unit[data-wide-gap]:not(:has(.ws-xe-missing)) .ws-cd-card-head::before {
+  content: '留白偏多'; color: var(--ink2); font-size: 10px; white-space: nowrap;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px;
 }

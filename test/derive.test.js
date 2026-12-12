@@ -1407,3 +1407,40 @@ test('小红书多版本历史：存量单槽位兼容迁移、风格标签推�
   assert.equal(cleared.xhsRuns, undefined)
   assert.deepEqual(xhsRunsView(cleared), [])
 })
+
+test('补绘缺失页带同套样式参考，拒绝覆盖成稿和跨版本写入', async () => {
+  const { store, article } = setupStore()
+  await store.update(state => { state.articles.push(article); state.currentId = article.id })
+  const fake = makeFakeCtx({
+    title: '自由模式补绘测试',
+    body: '这是一段符合一百字要求的测试小红书正文内容，重点记录我们在做公众号拆解和最小可用版本验证时的真实心得体会。'.repeat(2),
+    tags: ['实操复盘', '最小版本', '个人经验'],
+    cards: ['cover', 'list', 'steps', 'grid', 'end'].map((kind, i) => ({
+      kind, heading: '手记' + i, lines: i === 0 ? [] : ['以前 | 手动', '现在 | 自动', '结果 | 省心'],
+      source: [article.blocks[0].id],
+      ...(i < 2 ? {} : { html: '<div class="landscape"><h2>远山</h2></div>', pageCss: '.landscape {color: green;}' }),
+    })),
+  })
+  await generateDerivative(fake.ctx, store, { id: article.id, platform: 'xhs', stagedHtml: false })
+  const record = (await store.read()).articles[0].derivatives.xhs
+  const options = { id: article.id, runId: record.id, repairOnly: true, cardIndex: 0, baseCardHash: cardContentVersion(record.payload.cards[0]) }
+  const repair = makeFakeCtx('<xhs-card page="1"><div class="repaired"><h1>封面</h1></div></xhs-card>')
+  await assert.rejects(redesignXhsCard(repair.ctx, store, { ...options, runId: 'wrong' }), { code: 'card_conflict' })
+  await assert.rejects(redesignXhsCard(repair.ctx, store, { ...options, cardIndex: 2, baseCardHash: cardContentVersion(record.payload.cards[2]) }), { code: 'card_conflict' })
+  assert.equal(repair.calls.length, 0)
+  const updated = await redesignXhsCard(repair.ctx, store, options)
+  assert.match(JSON.stringify(repair.calls), /styleSamples/)
+  assert.match(updated.payload.cards[0].html, /repaired/)
+  assert.deepEqual(updated.payload.cards.slice(1), record.payload.cards.slice(1))
+  assert.match(updated.warnings.join(''), /第 2 页精绘未完成/)
+})
+
+test('SVG 文字保留排版属性并过滤事件，区分裸文字、插画和有效文案', async () => {
+  const { missingXhsSvgCopy } = await import('../src/derive-shared.js')
+  const html = sanitizeXhsCardHtml('<svg><text x="20" y="80" text-anchor="middle" font-size="58" onclick="bad()"><tspan dy="12">山水</tspan></text></svg>')
+  assert.equal(html, '<svg><text x="20" y="80" text-anchor="middle" font-size="58"><tspan dy="12">山水</tspan></text></svg>')
+  assert.equal(missingXhsSvgCopy(html), false)
+  assert.equal(missingXhsSvgCopy('<div><svg><g>山水</g></svg></div>'), true)
+  assert.equal(missingXhsSvgCopy('<svg><path /></svg>'), true)
+  assert.equal(missingXhsSvgCopy('<h1>山水</h1><svg><path /></svg>'), false)
+})

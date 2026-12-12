@@ -1,3 +1,5 @@
+import { shanshuiHtml, shanshuiCss } from '../src/xhs-shanshui.js'
+import { alpineCoverSvg } from '../src/xhs-alpine-cover.js'
 import { resolveXhsStyleKit } from '../src/xhs-style-kits.js'
 import { alpineCss } from './xhs-alpine-css.js'
 import { notebookCss } from './xhs-notebook-css.js'
@@ -11,6 +13,7 @@ import {
   DERIVE_LIMITS,
   sanitizeCardImageUrl,
   sanitizeXhsCardHtml,
+  missingXhsSvgCopy,
   sanitizeXhsCss,
 } from '../src/derive-shared.js'
 
@@ -287,6 +290,18 @@ export const XHS_ARTBOARD_CSS = `
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
+.xhs-restored-end { flex:1; min-height:0; display:flex; flex-direction:column; position:relative; overflow:hidden; }
+.xhs-restored-end .xhs-restored-art { position:absolute; inset:0; clip-path:inset(60% 0 0); }
+.xhs-restored-end .xhs-restored-art svg { width:100%; height:100%; display:block; }
+.xhs-restored-end > .cd-main { flex:0 0 59%; gap:12px; padding:12px 32px 26px; overflow-wrap:anywhere; }
+.xhs-restored-end > .cd-main:has(> :nth-child(5)) { justify-content:space-between; }
+.xhs-restored-end > .cd-main > * { flex:none; }
+.xhs-restored-end header { display:flex; justify-content:space-between; color:var(--xhs-accent); letter-spacing:3px; font-size:24px; }
+.xhs-restored-end h1 { font:700 78px/1.24 "Songti SC",serif; margin:30px 0 12px; }
+.xhs-restored-end p { font-size:40px; line-height:1.45; text-wrap:pretty; margin:0; }
+.xhs-restored-end strong { margin-top:-10px; font:600 56px/1.25 monospace; color:var(--xhs-accent); }
+.xhs-restored-end footer { margin-top:auto; position:relative; padding:0 32px 46px; font:700 42px/1.45 "Songti SC",serif; }
+.xhs-restored-end small { display:block; margin-top:14px; font:27px/1.4 sans-serif; color:var(--xhs-accent); }
 .xhs-artboard > .xhs-ambient-decor {
   position: absolute;
   inset: 0;
@@ -1939,7 +1954,30 @@ ${notebookCss}
 .vn-playlist .vn-reading { display: flex; justify-content: space-between; align-items: baseline; gap: 36px; border-top: 1px solid #ffffff59; padding: 24px 0; font-size: 32px; }
 .vn-reading strong { font: 800 42px/1.3 var(--xhs-mono); text-align: right; }
 
+/* Short comparisons read across the page. Longer notes use the full measure. */
+.nb-notes .nb-duo, .vn-playlist .vn-duo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 36px;
+  font-size: calc(30px * var(--xhs-scale, 1));
+}
+.nb-notes .duo-pairs, .vn-playlist .duo-pairs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.duo-pairs > .duo-item:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.nb-duo .duo-item, .vn-duo .duo-item { padding: 20px 0; overflow-wrap: anywhere; }
+.nb-duo .duo-item { border-top: 2px dashed #cbbda5; }
+.nb-duo strong { color: var(--xhs-accent); font-weight: 800; }
+.nb-duo p, .vn-duo p { line-height: 1.5; }
+.nb-duo strong + p, .vn-duo strong + p { margin-top: 8px; }
+.vn-playlist .vn-side-title { font-size: 64px; line-height: 1.18; color: white; }
+.vn-duo .duo-item { display: flex; gap: 18px; border-top: 1px solid #ffffff59; }
+.vn-duo .vn-cut { flex: none; font: 800 24px/1.6 var(--xhs-mono); border-top: 6px solid var(--xhs-accent); }
+.vn-duo strong { color: white; font-size: 1.1em; }
+.vn-duo p { color: #e2e1e7; }
+.nb-notes:has(.nb-duo) .nb-photo img, .vn-playlist:has(.vn-duo) .vn-sleeve-shot img { max-height: 300px; }
+.vn-finale-light .vn-sleeve-shot img { max-height: 260px; }
+.ny-press.is-dense .ny-stories .ny-col { padding-block: 12px; gap: 4px; }
 ${alpineCss}
+${shanshuiCss}
 `
 
 function highlightHeadingHtml(text, hlClass = 'cd-hl') {
@@ -2621,11 +2659,26 @@ const MONOCLE_KIT_RE = /monocle|知日|日系.*杂志|暖纸/i
 const SWISS_KIT_RE = /瑞士.*荧光笔|瑞士海报|大字报|荧光笔批注/i
 const MANUAL_KIT_RE = /工业.*说明书|工具说明书|规格参数/i
 
-function splitFallbackLine(line, fallbackTitle) {
-  const parts = String(line || '').split(/[：:|｜]/).map(s => s.trim()).filter(Boolean)
-  return parts.length > 1
-    ? { title: parts[0], desc: parts.slice(1).join(' · ') }
-    : { title: fallbackTitle, desc: String(line || '').trim() }
+function splitFallbackLine(line, fallbackTitle = '') {
+  const parts = splitPipeParts(line)
+  if (parts.length > 1) return { title: parts[0], desc: parts.slice(1).join(' · ') }
+  // Split the label once, keeping times, URLs and punctuation in the copy.
+  const match = line.match(/^([^：:]{1,12})(?:：|:\s+)(.+)$/)
+  return match ? { title: match[1].trim(), desc: match[2].trim() } : { title: fallbackTitle, desc: line }
+}
+
+function compactComparison(lines) {
+  return lines.length >= 2 && lines.every(line => [...line].length <= 26)
+}
+
+function comparisonHtml(lines, family) {
+  if (!lines.length) return ''
+  const entries = lines.map((line, i) => {
+    const { title, desc } = splitFallbackLine(line)
+    const marker = family === 'vn' ? `<span class="vn-cut">${String(i + 1).padStart(2, '0')}</span>` : ''
+    return `<div class="duo-item">${marker}<div>${title ? `<strong>${escapeHtml(title)}</strong>` : ''}<p>${escapeHtml(desc)}</p></div></div>`
+  }).join('')
+  return `<div class="${family}-duo${compactComparison(lines) ? ' duo-pairs' : ''}">${entries}</div>`
 }
 
 function synthesizeNotebookCardHtml(card, { index = 0, total = 1, author = '' } = {}) {
@@ -2661,9 +2714,7 @@ function synthesizeNotebookCardHtml(card, { index = 0, total = 1, author = '' } 
     }).join('')
     bodyHtml = `<div><span class="nb-washi">${badge}</span><h1 style="margin:14px 0 6px;font-size:54px;line-height:1.18;font-weight:900;color:${ink}">${heading}</h1>${accent ? `<div class="nb-red-note">${accent}</div>` : ''}</div>${photoHtml}<div class="nb-index-grid">${cells}</div>${callout ? `<div class="nb-sticky"><div style="font-size:28px;font-weight:800">${callout}</div></div>` : ''}`
   } else if (kind === 'compare') {
-    const left = splitFallbackLine(lines[0] || '以前的做法与痛点', '以前')
-    const right = splitFallbackLine(lines[1] || '现在的实测方案', '现在')
-    bodyHtml = `<div><span class="nb-washi">${badge}</span><h1 style="margin:14px 0 6px;font-size:54px;line-height:1.18;font-weight:900;color:${ink}">${heading}</h1>${accent ? `<div class="nb-red-note">${accent}</div>` : ''}</div>${photoHtml}<div class="nb-cornell"><div><span class="nb-stamp">${esc(left.title)}</span><p style="margin:16px 0 0;font-size:30px;line-height:1.55;color:${ink2}">${esc(left.desc)}</p></div><div><span class="nb-washi">${esc(right.title)}</span><p style="margin:16px 0 0;font-size:24px;font-weight:700;line-height:1.55;color:${ink}">${esc(right.desc)}</p></div></div>${callout ? `<div class="nb-summary-box"><span class="nb-margin-tag">课后批注</span><div style="font-size:30px;font-weight:800">${callout}</div></div>` : ''}`
+    bodyHtml = `<div><span class="nb-washi">${badge}</span><h1 style="margin:14px 0 6px;font-size:54px;line-height:1.18;font-weight:900;color:${ink}">${heading}</h1>${accent ? `<div class="nb-red-note">${accent}</div>` : ''}</div>${photoHtml}${comparisonHtml(lines, 'nb')}${callout ? `<div class="nb-summary-box"><span class="nb-margin-tag">课后批注</span><div style="font-size:30px;font-weight:800">${callout}</div></div>` : ''}`
   } else if (kind === 'metrics') {
     const rows = (lines.length ? lines.slice(0, 4) : ['关键实测指标']).map((line, i) => {
       const { title, desc } = splitFallbackLine(line, `指标 0${i + 1}`)
@@ -2671,14 +2722,14 @@ function synthesizeNotebookCardHtml(card, { index = 0, total = 1, author = '' } 
     }).join('')
     bodyHtml = `<div><span class="nb-washi">${badge}</span><h1 style="margin:14px 0 8px;font-size:54px;line-height:1.18;font-weight:900;color:${ink}">${heading}</h1>${accent ? `<div class="nb-fill-blank"><span>实测关键数</span><span class="nb-blank-line">${accent}</span></div>` : ''}</div>${photoHtml}<div>${rows}</div>${callout ? `<div class="nb-summary-box"><span class="nb-margin-tag">课后批注</span><div style="font-size:28px;font-weight:800">${callout}</div></div>` : ''}`
   } else if (kind === 'quote') {
-    bodyHtml = `<div><span class="nb-washi">${badge}</span></div><div style="padding:20px 0"><h1 style="margin:0;font-size:52px;line-height:1.34;font-weight:900;color:${ink}"><span class="nb-red-circle">划重点</span> ${heading}</h1>${accent ? `<p style="margin:24px 0 0;font-size:28px;font-weight:800;line-height:1.5;color:${ink2}">${accent}</p>` : ''}</div>${lines.length ? `<div class="nb-sticky">${lines.slice(0, 3).map(l => `<div style="font-size:28px;font-weight:700;line-height:1.48">• ${esc(l)}</div>`).join('')}</div>` : ''}${callout ? `<div class="nb-summary-box"><div style="font-size:28px;font-weight:800">${callout}</div></div>` : ''}`
+    bodyHtml = `<div><span class="nb-washi">${badge}</span></div><div style="padding:20px 0"><h1 style="margin:0;font-size:52px;line-height:1.34;font-weight:900;color:${ink}"><span class="nb-red-circle">划重点</span> ${heading}</h1>${accent ? `<p style="margin:24px 0 0;font-size:28px;font-weight:800;line-height:1.5;color:${ink2}">${accent}</p>` : ''}</div>${photoHtml}${lines.length ? `<div class="nb-sticky">${lines.slice(0, 3).map(l => `<div style="font-size:28px;font-weight:700;line-height:1.48">• ${esc(l)}</div>`).join('')}</div>` : ''}${callout ? `<div class="nb-summary-box"><div style="font-size:28px;font-weight:800">${callout}</div></div>` : ''}`
   } else if (kind === 'end') {
-    const items = (lines.length ? lines.slice(0, 4) : ['今晚就拿手头素材试试看']).map(
+    const items = lines.map(
       (line, i) => `<div class="nb-check-item"><span class="nb-margin-tag">□ 0${i + 1}</span><div style="font-size:24px;font-weight:700;line-height:1.48;color:${ink}">${esc(line)}</div></div>`,
     ).join('')
-    bodyHtml = `<div><span class="nb-washi">${badge}</span><h1 style="margin:14px 0 8px;font-size:58px;line-height:1.18;font-weight:900;color:${ink}">${heading}</h1>${accent ? `<div class="nb-red-note">${accent}</div>` : ''}</div><div>${items}</div><div class="nb-tear-cta"><div style="font-size:24px;font-weight:900;color:${ink}">${callout || '觉得有收获，欢迎点赞收藏'}</div><span class="nb-stamp">完结归档</span></div>`
+    bodyHtml = `<div><span class="nb-washi">${badge}</span><h1 style="margin:14px 0 8px;font-size:58px;line-height:1.18;font-weight:900;color:${ink}">${heading}</h1>${accent ? `<div class="nb-red-note">${accent}</div>` : ''}</div>${photoHtml}<div>${items}</div><div class="nb-tear-cta"><div style="font-size:24px;font-weight:900;color:${ink}">${callout || '觉得有收获，欢迎点赞收藏'}</div><span class="nb-stamp">完结归档</span></div>`
   } else {
-    const items = (lines.length ? lines.slice(0, 4) : [accent || '实测核心步骤']).map((line, i) => {
+    const items = lines.map((line, i) => {
       const [title, ...details] = line.split(/\s*[|｜：]\s*/)
       return `<div class="nb-check-item"><span class="nb-margin-tag">${kind === 'steps' ? `0${i + 1}` : '☑'}</span><div style="display:flex;flex-direction:column;gap:4px"><div style="font-size:32px;font-weight:900;color:${ink};line-height:1.3">${esc(title)}</div>${details.length ? `<div style="font-size:28px;line-height:1.5;color:${ink2}">${esc(details.join(' · '))}</div>` : ''}</div></div>`
     }).join('')
@@ -2708,7 +2759,7 @@ function synthesizeVinylCardHtml(card, { index = 0, total = 1 } = {}) {
   }).join('')
 
   if (kind === 'end') {
-    return `<div class="vn-finale"><div class="vn-dark-top"><span class="vn-sticker">LAST TRACK · ${pageNo}</span><h1 style="margin:24px 0 0;font-size:62px;line-height:1.14;font-weight:900;color:#FFFFFF">${heading}</h1>${accent ? `<p style="margin:14px 0 0;font-size:23px;color:rgba(255,255,255,.8)">${accent}</p>` : ''}</div><div class="vn-finale-light"><div class="cd-main">${tracksHtml}</div><div class="vn-ribbon">${callout || '点赞收藏，下张唱片见'}</div></div></div>`
+    return `<div class="vn-finale"><div class="vn-dark-top"><span class="vn-sticker">LAST TRACK · ${pageNo}</span><h1 style="margin:24px 0 0;font-size:62px;line-height:1.14;font-weight:900;color:#FFFFFF">${heading}</h1>${accent ? `<p style="margin:14px 0 0;font-size:23px;color:rgba(255,255,255,.8)">${accent}</p>` : ''}</div><div class="vn-finale-light"><div class="cd-main">${photoHtml}${tracksHtml}</div><div class="vn-ribbon">${callout || '点赞收藏，下张唱片见'}</div></div></div>`
   }
 
   let mainBody = ''
@@ -2719,9 +2770,7 @@ function synthesizeVinylCardHtml(card, { index = 0, total = 1 } = {}) {
     }).join('')
     mainBody = `<h1 style="font-size:68px;line-height:1.16;color:white">${heading}</h1>${photoHtml}<div>${readings}</div>${accent ? `<div class="vn-ribbon">${accent}</div>` : ''}`
   } else if (kind === 'compare') {
-    const left = splitFallbackLine(lines[0] || '传统做法', 'SIDE A · BEFORE')
-    const right = splitFallbackLine(lines[1] || '升级方案', 'SIDE B · AFTER')
-    mainBody = `<h1 style="margin:0;font-size:56px;line-height:1.14;font-weight:900;color:#FFFFFF">${heading}</h1>${photoHtml}<div style="display:grid;grid-template-columns:1fr 1fr;gap:22px"><div style="padding:22px;border:1.5px solid rgba(255,255,255,.22);border-radius:8px"><div style="font-family:var(--xhs-mono);font-size:18px;opacity:.7">${esc(left.title)}</div><p style="margin:10px 0 0;font-size:22px;line-height:1.5;color:#FFFFFF">${esc(left.desc)}</p></div><div style="padding:22px;background:var(--xhs-accent);border-radius:8px"><div style="font-family:var(--xhs-mono);font-size:18px;font-weight:800;color:#FFFFFF">${esc(right.title)}</div><p style="margin:10px 0 0;font-size:22px;font-weight:800;line-height:1.5;color:#FFFFFF">${esc(right.desc)}</p></div></div>`
+    mainBody = `<h1 class="vn-side-title">${heading}</h1>${photoHtml}${comparisonHtml(lines, 'vn')}${accent ? `<div class="vn-ribbon">${accent}</div>` : ''}`
   } else if (kind === 'quote') {
     mainBody = `<blockquote style="margin:0;font-size:48px;line-height:1.34;font-weight:900;color:#FFFFFF;border-left:6px solid var(--xhs-accent);padding-left:24px">“${heading}”</blockquote>${photoHtml}${accent ? `<div class="vn-ribbon">${accent}</div>` : ''}<div>${tracksHtml}</div>`
   } else if (kind === 'grid') {
@@ -2849,13 +2898,11 @@ function synthesizeNewyorkerCardHtml(card, { index, total, author }) {
   const lines = (Array.isArray(card.lines) ? card.lines : []).map(l => String(l || '').trim()).filter(Boolean)
   const image = renderImageTag(card, 'contain')
   const dense = (image && lines.length > 1) || lines.join('').length > 110 || [...heading].length > 18
-  const pair = ['compare', 'grid', 'cover'].includes(kind) && lines.length >= 2 && lines.every(l => [...l].length <= 46)
+  const pair = kind === 'compare' ? compactComparison(lines)
+    : ['grid', 'cover'].includes(kind) && lines.length >= 2 && lines.every(l => [...l].length <= 46)
   const columns = pair ? 'ny-cols' : kind === 'metrics' ? 'ny-figures' : 'ny-stories'
   const stories = lines.map((line, i) => {
-    const parts = splitPipeParts(line)
-    const match = parts.length === 1 && line.match(/^([^：]{1,12})：(.+)$/)
-    const label = parts.length > 1 ? parts.shift() : match ? match[1] : ''
-    const body = match ? match[2] : parts.join(' · ') || line
+    const { title: label, desc: body } = splitFallbackLine(line)
     const first = [...body][0]
     const drop = !i && !label && !dense && kind === 'cover' && /^[一-龥]/.test(first) && body.length > 14
     const copy = drop ? `<span class="ny-dropcap">${first}</span>${esc(body.slice(1))}` : esc(body)
@@ -2894,32 +2941,25 @@ function synthesizeAlpineCardHtml(card, { index = 0, total = 1 } = {}) {
   const panoSvg = `<svg class="p2-pano" viewBox="0 0 1080 500"><rect width="1080" height="500" fill="var(--alpine-sky)" /><path d="M0 500 L0 330 L260 150 L470 300 L730 60 L1080 250 L1080 500 Z" fill="var(--alpine-blue)" /><path d="M470 300 L730 60 L860 160 L1080 250 L1080 500 L640 500 Z" fill="var(--xhs-dark)" opacity="0.28" /><path d="M690 108 L730 60 L800 128 L768 152 L742 118 L716 152 Z" fill="var(--alpine-sky)" /><path d="M226 180 L260 150 L298 182 L276 196 L258 172 L238 198 Z" fill="var(--alpine-sky)" /><path d="M40 440 L1040 90" stroke="var(--alpine-rail)" stroke-width="5" fill="none" /><circle cx="40" cy="440" r="11" fill="var(--alpine-sky)" stroke="var(--alpine-rail)" stroke-width="5" /><circle cx="520" cy="272" r="9" fill="var(--alpine-sky)" stroke="var(--alpine-rail)" stroke-width="4" /><circle cx="860" cy="153" r="9" fill="var(--alpine-sky)" stroke="var(--alpine-rail)" stroke-width="4" /></svg>`
 
   if (kind === 'cover') {
-    const rawHeading = String(card?.heading || '瑞士山岳海报').trim()
-    const hLen = rawHeading.length
-    const splitAt = hLen > 7 ? Math.ceil(hLen * 0.45) : hLen
-    const t1 = esc(rawHeading.slice(0, splitAt))
-    const t2 = esc(rawHeading.slice(splitAt))
-    const t1Size = hLen <= 10 ? 54 : hLen <= 16 ? 46 : 40
-    const t2Size = hLen <= 10 ? 92 : hLen <= 16 ? 74 : 60
-    const bulletHtml = (lines.length ? lines.slice(0, 3) : [accent || '从山脚到山顶，一站一站看实测']).map(
+    const rawHeading = String(card?.heading || '').trim() || '瑞士山岳海报'
+    // Keep product names and decimals intact, and punctuation off the next line.
+    const chars = Array.from(rawHeading)
+    const hLen = chars.length
+    const split = chars.map((_, i) => i).filter(i => i >= 2 && i <= hLen - 2 &&
+      !/[，。！？、：；）】」》,.!?%]/.test(chars[i]) && !/[（【「《]/.test(chars[i - 1]) &&
+      !/^[a-z0-9.+_-]{2}$/i.test(chars[i - 1] + chars[i]))
+      .sort((a, b) => Math.abs(a - hLen * .45) - Math.abs(b - hLen * .45))[0]
+    const cut = hLen > 7 && split ? split : hLen
+    const t1 = esc(chars.slice(0, cut).join('').trim())
+    const t2 = esc(chars.slice(cut).join('').trim())
+    const t1Size = t2 ? Math.min(62, Math.max(40, Math.floor(788 / cut))) : Math.min(108, Math.max(44, Math.floor(788 / hLen)))
+    const t2Size = Math.min(104, Math.max(44, Math.floor(788 / Math.max(1, hLen - cut))))
+    const bulletHtml = lines.filter(line => line !== card.accent && line !== card.callout).map(
       line => `<div class="p1-line"><i></i>${esc(line)}</div>`,
     ).join('')
-    const tagsHtml = (tags.length ? tags : ['实测', '复盘']).map(t => `<span>${esc(t)}</span>`).join('')
+    const tagsHtml = tags.map(t => `<span>${esc(t)}</span>`).join('')
     return `<div class="ap-layout p1-scene">
-<svg viewBox="0 0 1080 1440">
-<rect width="1080" height="1440" fill="var(--alpine-sky)" />
-<path d="M0,1440 L0,1180 L240,1000 L460,1100 L720,840 L960,700 L1080,560 L1080,1440 Z" fill="var(--alpine-far)" opacity="0.45" />
-<path d="M0,1440 L0,1080 L260,840 L480,920 L700,640 L900,560 L1080,320 L1080,1440 Z" fill="var(--alpine-blue)" />
-<path d="M210,880 L260,840 L312,884 L286,878 L296,908 L264,884 L238,908 Z" fill="var(--alpine-sky)" />
-<path d="M648,682 L700,640 L754,684 L726,678 L738,710 L702,684 L674,712 Z" fill="var(--alpine-sky)" />
-<path d="M1024,366 L1080,320 L1080,420 L1052,392 L1036,420 Z" fill="var(--alpine-sky)" />
-<circle cx="940" cy="1030" r="160" fill="none" stroke="var(--alpine-sky)" stroke-opacity="0.16" stroke-width="2" />
-<circle cx="940" cy="1030" r="230" fill="none" stroke="var(--alpine-sky)" stroke-opacity="0.11" stroke-width="2" />
-<line x1="-20" y1="820" x2="1100" y2="460" stroke="var(--alpine-rail)" stroke-width="6" />
-<line x1="-20" y1="832" x2="1100" y2="472" stroke="var(--alpine-rail)" stroke-width="2" opacity="0.55" />
-<circle cx="60" cy="794" r="14" fill="var(--alpine-sky)" stroke="var(--alpine-rail)" stroke-width="6" />
-<g><line x1="620" y1="614" x2="620" y2="656" stroke="var(--alpine-rail)" stroke-width="5" /><rect x="592" y="656" width="56" height="42" rx="8" fill="var(--alpine-rail)" /><rect x="602" y="666" width="16" height="14" rx="2" fill="var(--alpine-sky)" /><rect x="622" y="666" width="16" height="14" rx="2" fill="var(--alpine-sky)" /></g>
-</svg>
+${alpineCoverSvg}
 <div class="p1-head"><span class="p1-badge">${badge}</span><span class="p1-no">NO.${pageNo}</span></div>
 <div class="p1-hero"><span class="p1-kicker">ALPINE FIELD REPORT</span><h1 class="p1-title"><span class="t1" style="font-size:${t1Size}px">${t1}</span>${t2 ? `<span class="t2" style="font-size:${t2Size}px">${t2}</span>` : ''}</h1>${accent ? `<div class="p1-accent"><u>${accent}</u></div>` : ''}</div>
 <div class="p1-foot"><div class="p1-lines">${bulletHtml}</div><div class="p1-bottom"><span class="p1-callout">${callout || '沿缆车线，一站一站看'}</span><span class="p1-tags">${tagsHtml}</span></div></div>
@@ -2998,13 +3038,13 @@ function synthesizeAlpineCardHtml(card, { index = 0, total = 1 } = {}) {
   }
 
   if (kind === 'end') {
-    const itemsHtml = (lines.length ? lines.slice(0, 4) : ['把经验沉淀下来，下一次直接复用']).map(
+    const itemsHtml = lines.map(
       (line, i) => `<div class="p7-item"><div class="p7-no">${String(i + 1).padStart(2, '0')}</div><div class="p7-txt">${esc(line)}</div></div>`,
     ).join('')
     return `<div class="ap-layout p7-wrap">
 <div class="p7-mountain"><svg viewBox="0 0 1080 470"><path d="M0 470 L0 318 L150 220 L330 292 L540 92 L760 258 L930 158 L1080 268 L1080 470 Z" fill="var(--alpine-blue)" opacity="0.95" /><path d="M540 92 L608 158 L566 142 L760 258 L690 232 Z" fill="var(--alpine-sky)" opacity="0.97" /><path d="M-20 118 C 230 38, 430 28, 560 66" fill="none" stroke="var(--alpine-rail)" stroke-width="7" stroke-linecap="round" /><circle cx="560" cy="66" r="12" fill="var(--alpine-sky)" stroke="var(--alpine-rail)" stroke-width="7" /><rect x="598" y="48" width="54" height="38" rx="8" fill="var(--alpine-rail)" /><rect x="610" y="57" width="30" height="17" rx="4" fill="var(--alpine-sky)" opacity="0.94" /></svg></div>
 <div class="cd-header p7-head"><div class="p7-badge">${badge}</div><div class="p7-page">${pageNo}</div></div>
-<div class="cd-main p7-main"><div class="p7-kicker">SUMMIT · 结论</div><h1 class="p7-title">${heading}</h1>${accent ? `<p class="p7-sub">${accent}</p>` : ''}<div class="p7-list">${itemsHtml}</div></div>
+<div class="cd-main p7-main"><div class="p7-kicker">SUMMIT · 结论</div><h1 class="p7-title">${heading}</h1>${accent ? `<p class="p7-sub">${accent}</p>` : ''}${itemsHtml ? `<div class="p7-list">${itemsHtml}</div>` : ''}</div>
 <div class="cd-footer p7-foot"><div class="p7-call">${callout || '觉得有收获，欢迎点赞收藏'}</div><div class="p7-end"><i></i>登顶完结</div></div>
 </div>`
   }
@@ -3034,6 +3074,7 @@ export function synthesizeCardHtml(card, opts = {}) {
     String(opts.artDirection?.visualLanguage || ''),
   ].filter(Boolean).join(' ')
   const kit = resolveXhsStyleKit(opts.designPrompt, opts.artDirection)
+  if (kit?.id === 'shanshui') return shanshuiHtml(card, ctx, escapeHtml, renderImageTag(card, 'contain'))
   if (kit?.id === 'tech' || kit?.id === 'editorial') {
     return synthesizeSpreadHtml(kit.id, card, ctx).trim()
   }
@@ -3086,8 +3127,34 @@ export function synthesizeCardHtml(card, opts = {}) {
   }
 }
 
+// Legacy full-page SVGs lost their text coordinates on save. Keep the original
+// landscape, and rebuild the reading layer from editable fields at render time.
+function restoreIllustratedEnd(card, svg, { index = 0, total = 1 }) {
+  const lines = (card.lines || []).filter(Boolean)
+  const title = escapeHtml(card.heading).replace(/([，。！？])(?=.)/, '$1<br>')
+  const folio = n => String(n).padStart(2, '0')
+  const tags = (card.tags || []).map(tag => '#' + escapeHtml(tag.replace(/^#/, ''))).join('　')
+  return `<div class="xhs-restored-end">
+    <div class="xhs-restored-art">${svg}</div>
+    <main class="cd-main">
+      <header>${escapeHtml(card.accent)}<span>${folio(index + 1)} / ${folio(total)}</span></header>
+      <h1>${title}</h1>
+      ${lines.map(line => /^[a-z0-9]+(?:[-_.][a-z0-9]+)+$/i.test(line)
+        ? `<strong>${escapeHtml(line)}</strong>` : `<p>${escapeHtml(line)}</p>`).join('')}
+    </main>
+    <footer>${escapeHtml(card.callout)}<small>${tags}</small></footer>
+  </div>`
+}
+
 export function ensureCardHtml(card, opts = {}) {
   const custom = sanitizeXhsCardHtml(card?.html)
+  if (custom && card.heading && missingXhsSvgCopy(custom)) {
+    const art = custom.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi)
+    if (card.kind === 'end' && art?.length === 1 && /viewBox="0 0 1080 1440"/.test(art[0])) {
+      return restoreIllustratedEnd(card, art[0].replace(/>[^<]+</g, '><'), opts)
+    }
+    return synthesizeCardHtml(card, opts)
+  }
   if (custom) return custom
   return synthesizeCardHtml(card, opts)
 }

@@ -1,9 +1,9 @@
 import { XHS_DESIGN_STYLE_OPTIONS } from '../src/xhs-style-kits.js'
 import { balanceXhsArtboard } from './xhs-card-balance.js'
-import { fitGrid } from './xhs-editor-model.js'
+import { fitGrid, fitPreview } from './xhs-editor-model.js'
 import React from 'react'
 import { compressReferenceImageFile, extractClipboardImageFiles, loadBrowserImage } from './image-input.js'
-import { apiUrl, resolveHtmlAssetUrls } from './runtime.js'
+import { apiUrl, getHostKind, resolveHtmlAssetUrls } from './runtime.js'
 import { animateValues, SlidingTabs, useDirection, usePresence, usePresenceValue } from './motion.jsx'
 import {
   DERIVE_LIMITS,
@@ -689,16 +689,38 @@ function StyleTemplateThumbnail({ id }) {
           <path d="M34 103h50" stroke="#C85A32" />
         </svg>
       )
+    case 'shanshui':
+      return (
+        <svg viewBox="0 0 90 120" className="ws-style-thumb-svg" aria-hidden="true">
+          <rect width="90" height="120" fill="#F6FAF7" />
+          <path d="M8 10h15m3 0h7M8 106h31m3 0h12" stroke="#789C91" strokeWidth="1.3" />
+          <text x="7" y="28" fontFamily="Songti SC,serif" fontSize="12" fontWeight="700" fill="#153D34">青绿山水</text>
+          <text x="8" y="40" fontFamily="Songti SC,serif" fontSize="7" letterSpacing="2" fill="#087B61">数字长卷</text>
+          <circle cx="70" cy="39" r="7" fill="#C64D38" />
+          <path d="M0 65L18 51 30 61 47 42 74 67 90 54V98H0Z" fill="#C9E6DE" />
+          <path d="M0 73L11 62 24 71 42 56 64 75 80 61 90 68V98H0Z" fill="#84BBAA" />
+          <path d="M0 98V77L21 69 39 81 62 76 90 70V98Z" fill="#247B68" />
+          <path d="M49 62Q65 69 46 77T68 98H27Q19 85 43 76T49 62" fill="#F6FAF7" />
+          <path d="M38 89h12l-3 2h-6zM44 88v-8l-5 8z" fill="#AC402C" />
+        </svg>
+      )
     case 'alpine':
       return (
         <svg viewBox="0 0 90 120" className="ws-style-thumb-svg" aria-hidden="true">
-          <rect width="90" height="120" fill="#F5EFDE" />
-          <path d="M8 15h31v4H8z M8 23h53v6H8z" fill="#18283E" />
-          <path d="M0 95l25-27 14 12 37-45 14 18v67H0z" fill="#204E96" />
-          <path d="M66 47l10-12 9 12-8-5-3 4-2-4z" fill="#FCFAF2" />
-          <path d="M0 81l90-28 M49 66v5" stroke="#3267F7" fill="none" />
-          <rect x="44" y="70" width="11" height="8" rx="1" fill="#3267F7" />
-          <path d="M46 72h3v3h-3z M50 72h3v3h-3z" fill="#F5EFDE" />
+          <rect width="90" height="120" fill="#F4EEDF" />
+          <circle cx="7" cy="6" r="1.4" stroke="#D94826" fill="none" />
+          <path d="M11 6h18M72 6h12" stroke="#18283E" strokeWidth="1.4" />
+          <path d="M6 15h37v5H6z M6 23h57v8H6z" fill="#18283E" />
+          <path d="M6 37h28" stroke="#D94826" strokeWidth="1.3" />
+          <path d="M0 80 14 65 25 69 38 54 47 61 59 48 80 57V120H0Z" fill="#C6BEB3" />
+          <path d="M0 90 22 70 40 77 58 53 75 47 90 27V120H0Z" fill="#0E1B38" />
+          <path d="M58 53 75 47 65 71 41 90ZM90 27V69L75 47Z" fill="#25314A" />
+          <path d="M17 75l5-5 6 2-4 1 1 3-3-2-2 2z M53 60l5-7 9-3-6 6v3l-3-3-2 3z M84 35l6-8v10l-2-4-2 3z" fill="#F4EEDF" />
+          <path d="M0 68l90-29M51 52v5" stroke="#D94826" fill="none" />
+          <rect x="46" y="56" width="10" height="7" rx="1.5" fill="#D94826" />
+          <path d="M47 58h3v2h-3z M52 58h3v2h-3z" fill="#F4EEDF" />
+          <path d="M6 99h53M6 104h39M6 114h30" stroke="#F4EEDF" strokeWidth="1.7" />
+          <path d="M6 109h78" stroke="#F4EEDF" strokeWidth=".4" />
         </svg>
       )
     case 'vinyl':
@@ -1015,6 +1037,7 @@ function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, 
         finalReport = balanceXhsArtboard(rootEl, balanceSheet)
       }
       if (finalReport) {
+        host.closest('.ws-cd-card-unit')?.toggleAttribute('data-wide-gap', Boolean(finalReport.metrics?.wideGap))
         rootEl.dataset.balanceOk = finalReport.ok ? '1' : '0'
         rootEl.dataset.balanceViolations = finalReport.violations.join(',')
         if (!finalReport.ok) {
@@ -1083,6 +1106,65 @@ const HistoryCover = React.memo(function HistoryCover({ payload, styleId, author
     </div>
   )
 })
+
+function PreviewStage({ children }) {
+  const ref = React.useRef(null)
+  const [frame, setFrame] = React.useState(null)
+  React.useLayoutEffect(() => {
+    const stage = ref.current
+    const measure = () => {
+      const next = fitPreview(stage.clientWidth, stage.clientHeight)
+      setFrame(prev => prev?.zoom === next.zoom ? prev : next)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [])
+  return (
+    <div className="ws-derive-lightbox-body">
+      <div className="ws-lb-stage" ref={ref}>
+        {frame?.zoom > 0 && children(frame)}
+      </div>
+    </div>
+  )
+}
+
+function PreviewEditions({ runs, selectedId, order, payloadFor, onSelect, author, palette }) {
+  const list = React.useRef(null)
+  React.useLayoutEffect(() => {
+    const node = list.current
+    const selected = node.querySelector('[aria-pressed="true"]')
+    if (!selected || !node.clientHeight) return
+    if (node.contains(document.activeElement)) selected.focus({ preventScroll: true })
+    const top = selected.offsetTop
+    const bottom = top + selected.offsetHeight
+    if (top < node.scrollTop) node.scrollTop = top
+    else if (bottom > node.scrollTop + node.clientHeight) node.scrollTop = bottom - node.clientHeight
+  }, [selectedId, runs])
+  return (
+    <aside className="ws-lb-editions" aria-label="切换版本对比同页">
+      <div className="ws-lb-title">风格版本 <span>{runs.length}</span></div>
+      <div className="ws-cd-lightbox-runs" ref={list}>
+        {runs.map(run => {
+          const payload = payloadFor(run)
+          const ord = order.get(run.id) ?? 1
+          const label = run.styleLabel || '未命名'
+          return (
+            <button key={run.id} type="button" className="ws-lb-edition"
+              aria-pressed={run.id === selectedId}
+              title={run.styleId === 'custom' ? payload?.designPrompt || label : label}
+              onClick={() => onSelect(run.id)}>
+              <HistoryCover payload={payload} styleId={run.styleId} author={author} palette={palette} />
+              <span><small>#{String(ord).padStart(2, '0')}　{payload?.cards?.length || 0} 页</small><b>{label}</b></span>
+            </button>
+          )
+        })}
+      </div>
+      <div className="ws-lb-keys">↑ ↓ 切换风格　 ← → 翻页</div>
+    </aside>
+  )
+}
 
 const XE_ICON = {
   chevron: 'm6 9 6 6 6-6',
@@ -1498,12 +1580,15 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   React.useEffect(() => {
     if (safeLightbox === null) return undefined
     const onKeyDown = event => {
+      if (event.defaultPrevented || (event.target?.tagName === 'SELECT' && event.key !== 'Escape')) return
       if (event.key === 'Escape') {
         closeLightbox()
       } else if (event.key === 'ArrowLeft') {
-        setLightboxIndex(i => (i !== null && i > 0 ? i - 1 : i))
+        event.preventDefault()
+        setLightboxIndex(Math.max(0, safeLightbox - 1))
       } else if (event.key === 'ArrowRight') {
-        setLightboxIndex(i => (i !== null && i < lightboxCards.length - 1 ? i + 1 : i))
+        event.preventDefault()
+        setLightboxIndex(Math.min(lightboxCards.length - 1, safeLightbox + 1))
       } else if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && lightboxRuns.length > 1) {
         event.preventDefault()
         const curIdx = lightboxRuns.findIndex(r => r.id === activeLightboxRun?.id)
@@ -1573,7 +1658,14 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
     collab: true,
   } : null)
   const xhsError = visibleXhsError(article, dismissedXhsErrors)
-  const busy = pending === 'derive/xhs'
+  const singleRepair = getHostKind() === 'antigravity' && !getState().data?.model
+  const [repair, setRepair] = React.useState(null)
+  const repairGuard = React.useRef(null)
+  React.useEffect(() => () => { repairGuard.current = null }, [article.id, activeRunId])
+  const missingPages = xhsJob ? [] : cards.flatMap((card, i) => card?.html ? [] : [i])
+  const repairable = missingPages.filter(i => record?.payload?.cards?.[i] &&
+    !record.payload.cards[i].html && !hasUnsavedXhsCardDraft(record, draftEntry, i))
+  const busy = Boolean(repair) || pending === 'derive/xhs'
     || Boolean(xhsJob)
     || Boolean(pending?.startsWith('derive/xhs/card/'))
     || pending === 'derive/xhs/select'
@@ -1682,6 +1774,45 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
       return
     }
     await executeRedesignCard(index, customPrompt, { referenceImages })
+  }
+
+  const repairMissingPages = async () => {
+    if (busy || archived || repairGuard.current || !repairable.length) return
+    const batch = {}
+    if (singleRepair) {
+      await executeRedesignCard(repairable[0])
+      return
+    }
+    repairGuard.current = batch
+    let completed = 0
+    try {
+      for (const index of repairable) {
+        const state = getState()
+        const current = state.data?.current
+        const live = current?.derivatives?.find(item => item.platform === 'xhs')
+        if (repairGuard.current !== batch || current?.id !== article.id || live?.id !== activeRunId || current.archivedAt) break
+        const target = live.payload.cards[index]
+        const local = state.deriveDrafts?.[deriveDraftKey(article.id, 'xhs', activeRunId)]
+        if (!target || target.html || hasUnsavedXhsCardDraft(live, local, index)) continue
+        setRepair({ page: index + 1 })
+        const result = await redesignXhsCard({
+          id: article.id, cardIndex: index, runId: activeRunId,
+          repairOnly: true, baseCardHash: cardContentVersion(target),
+          expectedDraftCardHash: xhsCardDraftSignature(local?.payload?.cards?.[index] || target),
+        })
+        if (result.collab || result.conflict || repairGuard.current !== batch) break
+        if (result.localChanged) {
+          setPendingRedesignOffer({ index, card: result.card })
+          toast('补绘期间有本地修改，已暂停并保留草稿')
+          return
+        }
+        if (result.ok) completed++
+      }
+      if (repairGuard.current === batch) toast(`已补绘 ${completed} / ${repairable.length} 页`, completed !== repairable.length)
+    } finally {
+      if (repairGuard.current === batch) repairGuard.current = null
+      setRepair(null)
+    }
   }
 
   const mutateSelectedElement = mutation => {
@@ -2337,6 +2468,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
           return (
             <button
               key={chip.id}
+              data-style={chip.id}
               type="button"
               role="radio"
               aria-checked={active}
@@ -2353,6 +2485,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                 ) : null}
               </div>
               <span className="ws-style-card-title">{chip.label}</span>
+              {chip.id === 'auto' && <span className="ws-style-auto-note">{chip.tagline}</span>}
             </button>
           )
         })}
@@ -2490,6 +2623,15 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
               {designPrompt.trim() || deckRefImages.length ? <span className="ws-xe-dot" aria-hidden="true" /> : null}
             </button>
 
+            {(missingPages.length > 0 || repair) && (
+              <button type="button" className="ws-xe-btn ws-xe-repair"
+                disabled={busy || archived || !repairable.length}
+                title={!repairable.length ? '请先保存本地修改' : `调用模型补绘第 ${repairable.map(i => i + 1).join('、')} 页，保留已完成页和未保存的修改`}
+                onClick={repairMissingPages}>
+                <XeIcon d={XE_ICON.refresh} />
+                {repair ? `补绘第 ${repair.page} 页…` : singleRepair && repairable.length ? `补绘第 ${repairable[0] + 1} 页` : `一键补绘 · ${repairable.length || missingPages.length} 页`}
+              </button>
+            )}
             {record?.warnings?.length ? (
               <button
                 ref={warningsTriggerRef}
@@ -3330,6 +3472,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                                     }}
                                     title="双击放大检视，按上下方向键可切换风格对比同页"
                                   >
+                                    {!card.html && !isCardPending && !(isActiveRun && xhsJob) && <span className="ws-xe-missing" title="此页未完成 AI 精绘，正在使用打底模板">精绘未完成</span>}
                                     <span className="ws-cd-card-title" title={`${pageNo} ${card.heading || CARD_KIND_LABELS[card.kind] || card.kind}`}>
                                       {pageNo} {CARD_KIND_LABELS[card.kind] ?? card.kind}{card.heading ? ` · ${card.heading}` : ''}
                                     </span>
@@ -3521,6 +3664,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                               }}
                               title="双击放大检视"
                             >
+                              {!card.html && !xhsJob && <span className="ws-xe-missing" title="此页未完成 AI 精绘，正在使用打底模板">精绘未完成</span>}
                               <span className="ws-cd-card-title" title={`${pageNo} ${card.heading || CARD_KIND_LABELS[card.kind] || card.kind}`}>
                                 <b className="ws-cd-card-no">{pageNo}</b> {card.heading || CARD_KIND_LABELS[card.kind] || card.kind}
                               </span>
@@ -4755,127 +4899,128 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
           : resolveXhsThemeVars({ deckStyle: lbDeckStyle, palette, tweaks: lbTweaks })
         const lbRunOrder = runOrderMap.get(activeLightboxRun?.id) ?? 1
         const lbIsActive = activeLightboxRun?.id === activeRunId
+        const multiple = lightboxRuns.length > 1
+        const label = activeLightboxRun?.styleLabel || '图文预览'
         return (
-          <div className={`ws-scrim${lightboxClosing ? ' is-closing' : ''}`} onClick={closeLightbox}>
+          <div className={`ws-scrim ws-lb-scrim${lightboxClosing ? ' is-closing' : ''}`} onClick={closeLightbox}>
             <div
-              className="ws-dialog ws-derive-lightbox"
+              className={`ws-dialog ws-derive-lightbox${multiple ? ' has-editions' : ''}`}
               role="dialog"
               aria-modal="true"
               aria-label={`第 ${activeLightbox + 1} 页卡片大图预览`}
+              onKeyDown={event => {
+                if (event.key !== 'Tab') return
+                const stops = [...event.currentTarget.querySelectorAll('button:enabled, select:enabled')]
+                  .filter(el => el.offsetWidth > 0)
+                const first = stops[0]
+                const last = stops[stops.length - 1]
+                if (event.target === (event.shiftKey ? first : last)) {
+                  event.preventDefault()
+                  ;(event.shiftKey ? last : first).focus()
+                }
+              }}
               onClick={event => event.stopPropagation()}
             >
-              <div className="ws-dialog-head">
-                <strong className="ws-dialog-title">
-                  #{lbRunOrder} {activeLightboxRun?.styleLabel || ''} · 第 {activeLightbox + 1} / {lightboxCards.length} 页 · {CARD_KIND_LABELS[lightboxCard.kind] ?? lightboxCard.kind}
-                </strong>
-                <button type="button" className="ws-btn" onClick={closeLightbox}>关闭</button>
-              </div>
-              {lightboxRuns.length > 1 ? (
-                <div className="ws-cd-lightbox-runs" role="tablist" aria-label="切换版本对比同页">
-                  {lightboxRuns.map(run => {
-                    const ord = runOrderMap.get(run.id) ?? 1
-                    const isCurrent = run.id === activeLightboxRun?.id
-                    return (
-                      <button
-                        key={run.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isCurrent}
-                        className={`ws-cd-compare-toggle ${isCurrent ? 'is-on' : ''}`}
-                        onClick={() => setLightboxRunId(run.id)}
-                      >
-                        #{ord} {run.styleLabel || '未命名'}
-                      </button>
-                    )
-                  })}
-                  <span className="ws-muted ws-small" style={{ marginLeft: 'auto' }}>上下键切风格 · 左右键翻页</span>
-                </div>
-              ) : null}
-              <div className="ws-derive-lightbox-body">
-                <div key={`${activeLightboxRun?.id ?? 'active'}-${activeLightbox}`} className={lightboxSlideClass}>
-                {lightboxPending ? (
-                  <div
-                    className={`ws-cd-skeleton-card ${isCardActiveAt(activeLightbox) ? 'is-active' : ''}`}
-                    style={{ width: `${Math.round(1080 * 0.44)}px`, height: `${Math.round(1440 * 0.44)}px` }}
-                    aria-label={`第 ${activeLightbox + 1} 页正在精绘`}
-                  >
-                    <span className="ws-cd-skel-badge">{CARD_KIND_LABELS[lightboxCard.kind] ?? lightboxCard.kind}</span>
-                    <strong className="ws-cd-skel-heading" style={{ fontSize: '20px' }}>{lightboxCard.heading || `第 ${activeLightbox + 1} 页`}</strong>
-                    <div className="ws-cd-skel-line is-short" />
-                    <div className="ws-cd-skel-block" />
-                    <div className="ws-cd-skel-status" style={{ fontSize: '14px' }}>
-                      {isCardActiveAt(activeLightbox)
-                        ? `正在精绘第 ${activeLightbox + 1} 页，完成后自动展示…`
-                        : `排队等待精绘（第 ${activeLightbox + 1} 页），完成后自动展示…`}
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    className="ws-cd-viewport"
-                    style={{ width: `${Math.round(1080 * 0.44)}px`, height: `${Math.round(1440 * 0.44)}px` }}
-                  >
-                    <div className="ws-cd-scale-layer" style={{ transform: 'scale(0.44)' }}>
-                      <XhsArtboardShadow
-                        html={ensureCardHtml(lightboxCard, {
-                          index: activeLightbox,
-                          total: lightboxCards.length,
-                          author,
-                          palette,
-                          deckStyle: lbDeckStyle,
-                          tweaks: lbTweaks,
-                          designPrompt: lightboxPayload.designPrompt || '',
-                          artDirection: lightboxPayload.artDirection || null,
-                        })}
-                        fallbackHtml={lightboxCard?.html ? synthesizeCardHtml(lightboxCard, {
-                          index: activeLightbox,
-                          total: lightboxCards.length,
-                          author,
-                          palette,
-                          deckStyle: lbDeckStyle,
-                          tweaks: lbTweaks,
-                          designPrompt: lightboxPayload.designPrompt || '',
-                          artDirection: lightboxPayload.artDirection || null,
-                        }) : ''}
-                        decorSvg={renderCardAmbientDecor({
-                          preset: lbTweaks.decor || 'auto',
-                          scope: lbTweaks.decorScope || 'smart',
-                          cardKind: lightboxCard.kind,
-                          deckStyle: lbDeckStyle,
-                          designPrompt: lightboxPayload.designPrompt || '',
-                          artDirection: lightboxPayload.artDirection || null,
-                        })}
-                        className={resolveArtboardClassName(lightboxCard, lightboxPayload)}
-                        themeVars={lbThemeVars}
-                        styleText={buildCardStyleText({
-                          customCss: lightboxPayload.customCss || '',
-                          pageCss: lightboxCard.pageCss || '',
-                        })}
-                        fallbackStyleText={buildCardStyleText({
-                          customCss: lightboxPayload.customCss || '',
-                          pageCss: '',
-                        })}
-                      />
-                    </div>
-                  </div>
+              <header className="ws-lb-head">
+                <strong title={label}>#{lbRunOrder}　{label}</strong>
+                {multiple && (
+                  <select aria-label="选择风格版本" value={activeLightboxRun?.id}
+                    onChange={event => {
+                      setLightboxRunId(event.target.value)
+                      event.currentTarget.closest('header').querySelector('button').focus({ preventScroll: true })
+                    }}>
+                    {lightboxRuns.map(run => (
+                      <option key={run.id} value={run.id}>#{runOrderMap.get(run.id)}　{run.styleLabel || '未命名'}</option>
+                    ))}
+                  </select>
                 )}
-                </div>
-              </div>
-              <div className="ws-dialog-foot">
-                <button
-                  type="button"
-                  className="ws-btn"
-                  disabled={activeLightbox === 0}
-                  onClick={() => setLightboxIndex(i => Math.max(0, (i ?? 0) - 1))}
-                >
-                  上一页
+                <span className="ws-lb-kind">{CARD_KIND_LABELS[lightboxCard.kind] ?? lightboxCard.kind}</span>
+                <button type="button" className="ws-lb-icon" aria-label="关闭" title="关闭 (Esc)" autoFocus onClick={closeLightbox}>
+                  <XeIcon d={XE_ICON.close} size={18} />
                 </button>
-                <button
-                  type="button"
-                  className="ws-btn"
-                  disabled={activeLightbox >= lightboxCards.length - 1}
-                  onClick={() => setLightboxIndex(i => Math.min(lightboxCards.length - 1, (i ?? 0) + 1))}
-                >
-                  下一页
+              </header>
+              {multiple && <PreviewEditions runs={lightboxRuns} selectedId={activeLightboxRun?.id}
+                order={runOrderMap} payloadFor={getRunDisplayPayload} onSelect={setLightboxRunId} author={author} palette={palette} />}
+              <PreviewStage>{frame => (
+                <div key={`${activeLightboxRun?.id ?? 'active'}-${activeLightbox}`} className={lightboxSlideClass}>
+                  {lightboxPending ? (
+                    <div
+                      className={`ws-cd-skeleton-card ${isCardActiveAt(activeLightbox) ? 'is-active' : ''}`}
+                      style={{ width: frame.width, height: frame.height }}
+                      aria-label={`第 ${activeLightbox + 1} 页正在精绘`}
+                    >
+                      <span className="ws-cd-skel-badge">{CARD_KIND_LABELS[lightboxCard.kind] ?? lightboxCard.kind}</span>
+                      <strong className="ws-cd-skel-heading" style={{ fontSize: '20px' }}>{lightboxCard.heading || `第 ${activeLightbox + 1} 页`}</strong>
+                      <div className="ws-cd-skel-line is-short" />
+                      <div className="ws-cd-skel-block" />
+                      <div className="ws-cd-skel-status" style={{ fontSize: '14px' }}>
+                        {isCardActiveAt(activeLightbox)
+                          ? `正在精绘第 ${activeLightbox + 1} 页，完成后自动展示…`
+                          : `排队等待精绘（第 ${activeLightbox + 1} 页），完成后自动展示…`}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      className="ws-cd-viewport"
+                      style={{ width: frame.width, height: frame.height }}
+                    >
+                      <div className="ws-cd-scale-layer" style={{ transform: `scale(${frame.zoom})` }}>
+                        <XhsArtboardShadow
+                          html={ensureCardHtml(lightboxCard, {
+                            index: activeLightbox,
+                            total: lightboxCards.length,
+                            author,
+                            palette,
+                            deckStyle: lbDeckStyle,
+                            tweaks: lbTweaks,
+                            designPrompt: lightboxPayload.designPrompt || '',
+                            artDirection: lightboxPayload.artDirection || null,
+                          })}
+                          fallbackHtml={lightboxCard?.html ? synthesizeCardHtml(lightboxCard, {
+                            index: activeLightbox,
+                            total: lightboxCards.length,
+                            author,
+                            palette,
+                            deckStyle: lbDeckStyle,
+                            tweaks: lbTweaks,
+                            designPrompt: lightboxPayload.designPrompt || '',
+                            artDirection: lightboxPayload.artDirection || null,
+                          }) : ''}
+                          decorSvg={renderCardAmbientDecor({
+                            preset: lbTweaks.decor || 'auto',
+                            scope: lbTweaks.decorScope || 'smart',
+                            cardKind: lightboxCard.kind,
+                            deckStyle: lbDeckStyle,
+                            designPrompt: lightboxPayload.designPrompt || '',
+                            artDirection: lightboxPayload.artDirection || null,
+                          })}
+                          className={resolveArtboardClassName(lightboxCard, lightboxPayload)}
+                          themeVars={lbThemeVars}
+                          styleText={buildCardStyleText({
+                            customCss: lightboxPayload.customCss || '',
+                            pageCss: lightboxCard.pageCss || '',
+                          })}
+                          fallbackStyleText={buildCardStyleText({
+                            customCss: lightboxPayload.customCss || '',
+                            pageCss: '',
+                          })}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}</PreviewStage>
+              <div className="ws-lb-foot">
+                <button type="button" className="ws-lb-icon" aria-label="上一页" title="上一页 (←)"
+                  disabled={activeLightbox === 0} onClick={() => setLightboxIndex(activeLightbox - 1)}>
+                  <XeIcon d="m15 5-7 7 7 7" size={17} />
+                </button>
+                <span className="ws-lb-page" aria-live="polite">
+                  <b>{String(activeLightbox + 1).padStart(2, '0')}</b> / {String(lightboxCards.length).padStart(2, '0')}
+                </span>
+                <button type="button" className="ws-lb-icon" aria-label="下一页" title="下一页 (→)"
+                  disabled={activeLightbox >= lightboxCards.length - 1} onClick={() => setLightboxIndex(activeLightbox + 1)}>
+                  <XeIcon d="m9 5 7 7-7 7" size={17} />
                 </button>
                 <span className="ws-grow" />
                 {!lbIsActive && activeLightboxRun ? (

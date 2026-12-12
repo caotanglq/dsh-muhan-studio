@@ -231,8 +231,8 @@ test('synthesizeCardHtml 为全部 8 种版式生成纵向自适应、高密度�
   const gridHtml = synthesizeCardHtml(samples.grid, { index: 2, total: 7 })
   assert.doesNotMatch(gridHtml, /高内聚模块设计|100% 就绪|ACTIVE/)
 
-  // 9 套内置视觉 Design Kit 原语全部就绪且可准确匹配
-  assert.equal(XHS_STYLE_KITS.length, 9)
+  // 10 套内置视觉 Design Kit 原语全部就绪且可准确匹配
+  assert.equal(XHS_STYLE_KITS.length, 10)
   assert.equal(resolveXhsStyleKit('像《纽约客》特稿混搭早期苹果印刷广告')?.id, 'newyorker')
   assert.equal(resolveXhsStyleKit('瑞士海报网格 × 编辑部荧光笔批注')?.id, 'swiss')
   assert.equal(resolveXhsStyleKit('像《Monocle》或《知日》编辑部专题')?.id, 'monocle')
@@ -422,4 +422,92 @@ test('第三批封面保留配图、裁切与栏目，黑胶实测保留原值�
   const long = synthesizeCardHtml({ ...card, lines: ['长文'.repeat(30), '短句'] }, { designPrompt: '纽约客' })
   assert.match(long, /ny-stories/)
   assert.doesNotMatch(long, /ny-cols/)
+})
+
+test('第三批对比按内容宽度换栏，保留六条内容、时间、链接和原图', () => {
+  for (const designPrompt of ['纽约客', '红笔手账备课本', '黑胶唱片']) {
+    const render = lines => synthesizeCardHtml({
+      kind: 'compare', heading: '实测', lines, imageUrl: 'https://example.com/shot.jpg',
+    }, { designPrompt })
+    const lines = ['开始：10:30', '来源 | https://example.com', '三', '四', '五', '第六项']
+    const short = render(lines)
+    assert.match(short, /duo-pairs|ny-cols/)
+    for (const html of [short, render([...lines.slice(0, 5), '第六项' + '长正文'.repeat(9)])]) {
+      for (const token of ['10:30', 'https://example.com', '第六项', 'data-xhs-slot="image"']) assert.ok(html.includes(token))
+    }
+    assert.doesNotMatch(render(['短句', '长正文'.repeat(10)]), /duo-pairs|ny-cols/)
+  }
+})
+
+test('第三批八种卡型均保留配图一次，清单和尾页保留第五条', () => {
+  for (const designPrompt of ['纽约客', '红笔手账备课本', '黑胶唱片']) {
+    for (const kind of XHS_CARD_KINDS) {
+      const html = synthesizeCardHtml({ kind, heading: '样张', imageUrl: 'https://example.com/a.jpg',
+        lines: ['一', '二', '三', '四', '第五条'] }, { designPrompt })
+      assert.equal(html.match(/data-xhs-slot="image"/g)?.length, 1, designPrompt + kind)
+      if (['list', 'end'].includes(kind)) assert.match(html, /第五条/)
+    }
+  }
+})
+
+test('山岳封面参考与兜底共用山景，短标题放大，混排标题不拆产品名', async () => {
+  const { alpineLayouts } = await import('../src/xhs-alpine-layouts.js')
+  const render = heading => synthesizeCardHtml({ kind: 'cover', heading, accent: '开始实测', lines: ['开始实测'] }, { designPrompt: '瑞士山岳海报' })
+  const short = render('雪山随笔')
+  assert.match(short, /class="t1" style="font-size:108px"/)
+  assert.equal(short.match(/开始实测/g)?.length, 1)
+  assert.ok(short.includes(alpineLayouts.cover.html.match(/<svg[\s\S]*?<\/svg>/)[0]))
+  const long = render('我把 ChatGPT 交给了编辑部')
+  assert.match(long, /ChatGPT/)
+  assert.match(long, /class="t2"/)
+  assert.match(render('实测 Claude-4.5 的能力'), /Claude-4\.5/)
+})
+
+test('山岳尾页保留第五条清单，无清单时不虚构内容', () => {
+  const end = lines => synthesizeCardHtml({ kind: 'end', heading: '写在最后', lines }, { designPrompt: '瑞士山岳海报' })
+  assert.match(end(['甲', '乙', '丙', '丁', '最后一个要点']), /05<\/div><div class="p7-txt">最后一个要点/)
+  assert.doesNotMatch(end([]), /p7-list|把经验沉淀下来/)
+})
+
+test('旧版整页 SVG 丢失文字标签时，保留山水并从可编辑字段恢复尾页', () => {
+  const card = {
+    kind: 'end', heading: '旧页面，翻新', lines: ['试一次', 'a-b', '<script>'],
+    callout: '你会选哪页？', tags: ['分享'],
+    html: '<div><svg viewBox="0 0 1080 1440"><path d="M0 0"/><g>失去坐标的文字</g></svg></div>',
+  }
+  const html = ensureCardHtml(card, { index: 7, total: 8 })
+  assert.match(html, /<path d="M0 0"/)
+  assert.match(html, /旧页面，<br>翻新/)
+  assert.match(html, /08 \/ 08/)
+  assert.match(html, /<strong>a-b<\/strong>/)
+  assert.match(html, /你会选哪页？/)
+  assert.doesNotMatch(html, /失去坐标|<script>/)
+  assert.match(html, /&lt;script&gt;/)
+  const valid = '<svg><text x="12" y="22">完整画面</text></svg>'
+  assert.equal(ensureCardHtml({ ...card, html: valid }), valid)
+})
+
+test('数字长卷八种页型保留原文与截图，标题正文独立于山水图层', () => {
+  const designPrompt = '青绿山水 · 数字长卷'
+  assert.equal(resolveXhsStyleKit(designPrompt).id, 'shanshui')
+  assert.equal(resolveXhsStyleKit('以现代东方视觉设计大师的标准，绘制数字山水长卷'), null)
+  const scenes = new Set()
+  for (const [index, kind] of XHS_CARD_KINDS.entries()) {
+    const card = { kind, heading: '一江春水', lines: ['不丢这句', '提升12倍', '末行<图>'], callout: '你呢？' }
+    const html = synthesizeCardHtml(card, { designPrompt, index, total: 8 })
+    const art = html.match(/<svg[\s\S]*?<\/svg>/)[0]
+    scenes.add(art.match(/<path d="M0 [^"]+V297H0Z/)[0])
+    assert.doesNotMatch(art, /<text|春水|末行/)
+    assert.match(html, /一江春水/)
+    assert.match(html, /不丢这句/)
+    assert.match(html, /末行&lt;图&gt;/)
+    assert.match(html, /你呢？/)
+    assert.ok(html.includes('ss-' + kind))
+    assert.ok(html.includes('0' + (index + 1) + ' / 08'))
+    if (kind === 'metrics') assert.match(html, /<b>12倍<\/b>/)
+    const photo = synthesizeCardHtml({ ...card, imageUrl: 'https://example.org/p.png' }, { designPrompt })
+    assert.match(photo, /data-xhs-slot="image"/)
+    assert.match(photo, /data-img-fit="contain"/)
+  }
+  assert.equal(scenes.size, 8)
 })

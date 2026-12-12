@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { fitGrid } from '../client/xhs-editor-model.js'
+import { fitGrid, fitPreview } from '../client/xhs-editor-model.js'
 import { XHS_STYLE_PRESETS as CLIENT } from '../client/xhs-card-html.js'
 import { XHS_STYLE_PRESETS as SERVER } from '../src/derive-shared.js'
 
@@ -285,4 +285,15 @@ test('改版后遗留的样式已删除', async () => {
   const left = c.match(/\.ws-cd-(preset-(grid|card|top|sub)|redesign-(box|row|tools)|sec|sec-head|tree-section|tree-head|artboard-grid)\b(?!-)/g) || []
   assert.deepEqual(left, [])
   assert.ok(!c.includes('.ws-cd-zoom-pill button[data-tip'))
+})
+
+test('大图预览按可用宽高等比完整显示，横竖窗口均不裁切', () => {
+  for (const [w, h] of [[551, 548], [366, 760], [642.5, 856.75], [950, 370], [1080, 1440], [0, 0]]) {
+    const { width, height, zoom } = fitPreview(w, h)
+    assert.ok(width <= w && height <= h)
+    assert.equal(width * 4, height * 3)
+    assert.ok(Math.abs(1080 * zoom - width) < 1e-6)
+    assert.ok(Math.abs(1440 * zoom - height) < 1e-6)
+    assert.ok(w - width < 3 || h - height < 4)
+  }
 })

@@ -56,13 +56,15 @@ const ALLOWED_HTML_TAGS = new Set([
   'strong', 'b', 'em', 'i', 'u', 's', 'mark', 'small', 'sub', 'sup',
   'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'dl', 'dt', 'dd',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col', 'hr', 'br',
-  'img', 'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+  'img', 'svg', 'g', 'text', 'tspan', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
 ])
 
 const VOID_HTML_TAGS = new Set(['br', 'hr', 'img', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon'])
 
 const ALLOWED_HTML_ATTRS = new Set([
   'class', 'style', 'src', 'alt', 'title', 'width', 'height',
+  'font-family', 'font-size', 'font-weight', 'font-style', 'letter-spacing',
+  'text-anchor', 'dominant-baseline', 'alignment-baseline', 'dx', 'dy',
   'colspan', 'rowspan', 'viewbox', 'fill', 'stroke', 'stroke-width',
   'stroke-linecap', 'stroke-linejoin', 'd', 'cx', 'cy', 'r', 'rx', 'ry',
   'x', 'y', 'x1', 'y1', 'x2', 'y2', 'points', 'opacity', 'transform',
@@ -256,6 +258,15 @@ export function sanitizeXhsCss(rawCss, { scope = '.xhs-artboard', maxChars = DER
   return rules.join('\n').trim()
 }
 
+// SVG groups can contain raw strings after an older sanitizer stripped text tags.
+// Only text/tspan paint glyphs. Keep real HTML copy and standalone image cards.
+export function missingXhsSvgCopy(html) {
+  if (!/<svg\b/i.test(html) || /<img\b/i.test(html)) return false
+  const outside = html.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, svg =>
+    [...svg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/gi)].map(m => m[1]).join(''))
+  return !outside.replace(/<[^>]*>|&nbsp;|&#160;|\s/gi, '')
+}
+
 export function sanitizeXhsCardHtml(rawHtml) {
   if (typeof rawHtml !== 'string') return ''
   let s = rawHtml.replace(/\u0000/g, '').trim()
@@ -362,6 +373,8 @@ export function computeDomTopologySignature(html) {
     .replace(DATA_IMAGE_URI_RE, '')
 
   const landmarks = new Set()
+  const scroll = /class="cd-main ss-page ss-([a-z]+)\b/.exec(s)
+  if (scroll) landmarks.add('shanshui-' + scroll[1])
   if (/<table\b/i.test(s)) landmarks.add('table')
   if (/<img\b|data-xhs-slot="image"/i.test(s)) landmarks.add('media')
   if (/<(?:ul|ol)\b/i.test(s)) landmarks.add('list')
