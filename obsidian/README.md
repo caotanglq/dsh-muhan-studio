@@ -162,7 +162,7 @@ The plugin never modifies your Markdown body. Only these optional `wechat-*` fro
 
 ## Part of the WeChat Studio Ecosystem
 
-This plugin shares the exact layout & publishing engine with [dsh-wechat-studio](https://github.com/lqshow/dsh-wechat-studio), which also ships as a **DeepSeek Harness plugin**, **Antigravity MCP App**, **standalone CLI (`wechat-studio`)**, and **Chrome Extension**.
+This plugin shares the exact layout & publishing engine with [dsh-wechat-studio](https://github.com/lqshow/dsh-wechat-studio), which also ships as a **DeepSeek Harness plugin**, **Antigravity MCP App**, **standalone CLI (`wechat-studio`)**, and **[Chrome Extension](https://chromewebstore.google.com/detail/bpfbalpkkhjembmoonpncflkkbcgcgch)**.
 
 <p align="center">
   <sub>Released under the <a href="LICENSE">MIT License</a> · Crafted by <a href="https://github.com/lqshow">lqshow</a></sub>

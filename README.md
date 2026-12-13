@@ -6,6 +6,7 @@
   <p><strong>从一条零散灵感或一份 Markdown 出发，把写作、质检、暗房生图、排版直推、小红书一稿多发与复盘留在同一张桌面。</strong></p>
   <br>
   <p>
+    <a href="https://chromewebstore.google.com/detail/bpfbalpkkhjembmoonpncflkkbcgcgch"><img alt="Chrome Web Store" src="https://img.shields.io/badge/Chrome%20Web%20Store-已收录-1F6F54?style=flat-square&labelColor=171716"></a>
     <a href="#方式一deepseek-harness-插件"><img alt="DeepSeek Harness 0.2.x" src="https://img.shields.io/badge/DeepSeek%20Harness-0.2.x-2D2C2A?style=flat-square&labelColor=171716"></a>
     <a href="#方式二antigravity-原生-mcp-app"><img alt="Antigravity MCP App" src="https://img.shields.io/badge/Antigravity-MCP%20App-2D2C2A?style=flat-square&labelColor=171716"></a>
     <a href="#方式三独立-cli-与外部-agent"><img alt="CLI wechat-studio" src="https://img.shields.io/badge/CLI-wechat--studio-2D2C2A?style=flat-square&labelColor=171716"></a>
@@ -29,7 +30,7 @@
 <img src="https://raw.githubusercontent.com/lqshow/dsh-wechat-studio/main/docs/assets/hero.webp" alt="公众号成稿台：从备稿灵感、按段改稿、暗房生图到公众号排版、一稿多发与数据复盘" width="100%">
 
 <p align="center">
-  <sub>本地优先 · 零运行时依赖 · 数据存于 <code>~/.dsh/wechat-studio/</code>，在 DSH、Antigravity 与 CLI 间实时互通。</sub>
+  <sub>本地优先 · 零运行时依赖 · 桌面端（DSH / Antigravity / CLI）共享 <code>~/.dsh/wechat-studio/</code>，Chrome 扩展支持 R2 / Google Drive 云端同步互通。</sub>
 </p>
 
 <br>
@@ -38,10 +39,11 @@
 
 ## 快速开始
 
-一套本地数据目录 `~/.dsh/wechat-studio/`（内置跨进程文件锁），**三种运行入口**按需选择、随时无缝切换：
+本地优先架构，提供**多端运行入口**按需选择——桌面端（DSH / Antigravity / CLI）共用本机目录 `~/.dsh/wechat-studio/`（内置跨进程文件锁），Chrome 扩展可一键安装并通过 R2 / Google Drive 云端增量同步：
 
-| 入口方式 | 适合场景 | 文本模型方案 | 安装命令 |
+| 入口方式 | 适合场景 | 文本模型方案 | 安装方式 |
 | --- | --- | --- | --- |
+| **Chrome 扩展（已上架商店）** | 所有内容创作者，无需安装 Node.js 或终端 | 直连自有 API Key；离线排版、体检、导出免 Key | [Chrome 应用商店一键安装](https://chromewebstore.google.com/detail/bpfbalpkkhjembmoonpncflkkbcgcgch)（[详情](#方式四chrome-扩展已上架应用商店)） |
 | **DeepSeek Harness 插件** | DSH 桌面版 / 网页版用户 | 复用 DSH 宿主模型（支持按场景分槽位） | `dsh plugin --profile desktop add dsh-wechat-studio` |
 | **Antigravity 原生 MCP App** | Antigravity 侧边栏 / 全屏画布 | **免额外文本 Key**，直用订阅模型；亦可直连自有 API | `agy plugin install https://github.com/lqshow/dsh-wechat-studio` |
 | **独立 CLI（`wechat-studio`）** | Claude Code / Cursor / Codex / 自动化脚本 | 零依赖直跑排版、体检、推草稿与小红书导出 | `npm install -g dsh-wechat-studio` |
@@ -111,6 +113,15 @@ npx dsh-wechat-studio --help
 npm install -g dsh-wechat-studio
 ```
 
+### 方式四：Chrome 扩展（已上架应用商店）
+
+无需安装 Node.js 或任何命令行工具，适合所有内容创作者在浏览器中开箱即用（支持 Chrome 120+ 及 Edge / Arc 等 Chromium 内核浏览器）：
+
+- **一键安装（推荐）**：前往 [**Chrome 应用商店 · 公众号成稿台**](https://chromewebstore.google.com/detail/bpfbalpkkhjembmoonpncflkkbcgcgch) 点击「添加至 Chrome」，后续自动接收版本更新。
+- **使用方式**：点击工具栏图标打开全屏工作台；右键图标可在侧边栏呼出，浏览网页时随手记灵感。
+- **数据与多端同步**：稿件、图库与自填密钥均保存在当前浏览器本地，支持整包导出备份，也可通过 [Cloudflare R2 或 Google Drive](docs/cloud-sync-guide.md) 与 DSH / Antigravity 实时增量同步。
+- **无法访问商店时**：前往 [GitHub Releases](https://github.com/lqshow/dsh-wechat-studio/releases) 下载 `wechat-studio-chrome-*.zip` 解压到固定目录，在 `chrome://extensions` 开启「开发者模式」后点击「加载已解压的扩展程序」即可。
+
 <details>
 <summary><strong>源码构建、独立本地预览与卸载</strong></summary>
 
@@ -121,6 +132,7 @@ cd dsh-wechat-studio
 npm ci
 npm run build
 npm run build:antigravity
+npm run build:chrome
 
 # 从本地目录安装（按宿主二选一）
 dsh plugin --profile desktop add "$PWD"
@@ -443,6 +455,7 @@ wechat-studio draft push final.md --article <articleId> --dry-run --json
 npm ci
 npm run build             # 构建 DSH 客户端 dist/client.js
 npm run build:antigravity # 构建 Antigravity MCP App 单文件产物 antigravity/studio-app.html
+npm run build:chrome      # 构建 Chrome 扩展 dist-chrome/（加 -- --zip 打包上传包）
 npm run watch             # 监听客户端变更并自动重建
 npm run dev               # 启动独立本地预览（http://127.0.0.1:4173）
 npm test                  # 运行自动化测试
@@ -454,6 +467,7 @@ npm pack                  # 构建并打包可安装的 tgz
 | --- | --- |
 | `client/` · `dist/` | React 工作台界面、Editorial/Classic 双皮肤与 DSH 构建产物 |
 | `antigravity/` | Antigravity MCP 服务、协作层与单文件面板产物 |
+| `chrome/` | Chrome 扩展（MV3）入口、IndexedDB VFS、侧边栏与云同步适配 |
 | `src/` | Host 接口、文章流水线、图库暗房、生图/模型适配、排期与 XLS 解析 |
 | `bin/` | 独立 CLI 入口 `wechat-studio` |
 | `vendor/layout/` | 纯 JS 微信公众号排版引擎（零运行时依赖） |

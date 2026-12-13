@@ -162,7 +162,7 @@ npm run build
 
 ## 公众号成稿台生态
 
-本插件与 [dsh-wechat-studio](https://github.com/lqshow/dsh-wechat-studio) 共享同一套排版与发布引擎，同时提供 **DeepSeek Harness 插件**、**Antigravity 原生 MCP App**、**独立 CLI（`wechat-studio`）** 与 **Chrome 扩展**。
+本插件与 [dsh-wechat-studio](https://github.com/lqshow/dsh-wechat-studio) 共享同一套排版与发布引擎，同时提供 **DeepSeek Harness 插件**、**Antigravity 原生 MCP App**、**独立 CLI（`wechat-studio`）** 与 **[Chrome 扩展](https://chromewebstore.google.com/detail/bpfbalpkkhjembmoonpncflkkbcgcgch)**。
 
 <p align="center">
   <sub>基于 <a href="LICENSE">MIT License</a> 开源 · 由 <a href="https://github.com/lqshow">lqshow</a> 维护</sub>
