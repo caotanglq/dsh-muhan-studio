@@ -39,7 +39,7 @@ test('视觉重心偏上或偏向一侧会降低普通内页的优先级，封�
 function scene(t, { scale = 1, art = false, title = false, manual = false, bad = false, dense = false, image = false, base = dense ? 32 : 22, max = dense ? 30 : 100 } = {}) {
   const sheet = { textContent:'' }
   const rect = (x,y,w,h) => ({ left:x*scale, top:y*scale, right:(x+w)*scale, bottom:(y+h)*scale, width:w*scale, height:h*scale })
-  const size = () => Number(/font-size:(\d+)/.exec(sheet.textContent)?.[1] || base)
+  const size = () => Number([...sheet.textContent.matchAll(/\.copy\{[^}]*?font-size:(\d+)/g)].at(-1)?.[1] || base)
   const root = {
     classList:{ contains:key => art && key === 'is-free-art' }, dataset:{}, style:{}, scrollWidth:1080,
     matches:() => false, closest:() => null, clientHeight:1440, clientWidth:1080, getBoundingClientRect:() => rect(0,0,1080,1440),
@@ -238,4 +238,92 @@ test('导语和列表或引用共用容器时，只调整独立正文块', t => 
     const blocks = bodyBlocks([{ el:span, copy:'这一段是导语文字' }, { el:item, copy:'独立的正文内容' }])
     assert.deepEqual(blocks.map(block => block.el), [item], tag)
   }
+})
+
+test('整套字号对齐先试排，新增重叠时恢复原有智能排版样式', t => {
+  const match = new Function(BALANCE_SCRIPT_SRC + '\nreturn tryVisualMatch')()
+  const { root, sheet, paths, style, head } = scene(t,{bad:true})
+  head.contains = n => n===head || n.parentElement === head
+  globalThis.getComputedStyle = el => ({ ...style(el), fontFamily:'Songti SC',fontWeight:'400' })
+  sheet.textContent = '.prior{color:red}'
+  assert.equal(match(root,sheet,paths,()=>0,{bodySize:32}),'blocked')
+  assert.equal(sheet.textContent,'.prior{color:red}')
+  assert.equal(match(root,sheet,paths,()=>0,{bodyWeight:500}),'applied')
+  assert.match(sheet.textContent,/font-weight:500!important/)
+})
+
+test('实际画布取样还原缩放后的标题左距，手调属性避免覆盖', t => {
+  const { root, sheet, paths, style, head, body } = scene(t,{scale:.18})
+  root.children=[]
+  head.contains = n => n===head || n.parentElement === head
+  body.closest = q => q.includes('manual-font-size') ? body : null
+  globalThis.getComputedStyle = el => ({...style(el),fontFamily:'Songti SC',fontWeight:'400',textAlign:'left'})
+  const {readXhsProofPage,tryVisualMatch} = new Function(BALANCE_SCRIPT_SRC + '\nreturn {readXhsProofPage,tryVisualMatch}')()
+  const page = readXhsProofPage(root)
+  assert.equal(page.visual.left,80)
+  assert.equal(page.visual.titleSize,70)
+  assert.equal(page.visual.bodySize,22)
+  assert.deepEqual(page.visual.locked,['bodySize'])
+  assert.equal(tryVisualMatch(root,sheet,paths,()=>0,{bodySize:30}),'protected')
+  assert.ok(!page.ink && !page.text[0].el)
+})
+
+test('字样先注入，正文按对齐后的字号试排，记录基础字号', t => {
+  const { root, sheet, paths, head, style } = scene(t)
+  head.contains = n => n===head || n.parentElement===head
+  globalThis.getComputedStyle = el => ({...style(el),fontWeight:'400',fontFamily:'Songti'})
+  const { tryVisualMatch } = new Function(BALANCE_SCRIPT_SRC+'\nreturn {tryVisualMatch}')()
+  let trial
+  const status = tryVisualMatch(root,sheet,paths,()=>0,{bodySize:26}, title => {
+    assert.match(sheet.textContent,/font-size:26px!important;line-height:1.48/)
+    trial = trialFreeLayout(root,sheet,null,paths,()=>0,'',title)
+  })
+  assert.equal(status,'applied')
+  assert.match(sheet.textContent,/font-size:26px[\s\S]*font-size:33px/)
+  assert.equal(trial.bodyBase,26)
+})
+
+test('同节点多行过密会被拦截，正常行距不误判', () => {
+  const collision = new Function(BALANCE_SCRIPT_SRC+'\nreturn hasCollision')()
+  const line = {node:{},left:0,right:400,top:0,bottom:64}
+  assert.equal(collision([line,{...line,top:48,bottom:112}]),true)
+  assert.equal(collision([line,{...line,top:78,bottom:142}]),false)
+})
+
+test('祖先缩放、透明正文、渐变底色和非数字字重按实际画布取样', t => {
+  const {root,body,head,style} = scene(t)
+  root.children=[]
+  const main = {...body}
+  head.parentElement = body.parentElement = main
+  head.contains = n => n===head || n.parentElement===head
+  globalThis.getComputedStyle = el => ({...style(el),fontWeight:el===head?'bold':'normal',
+    fontFamily:'Songti',zoom:el===main?'.75':'1',fontSize:el===head?'60px':'26px',
+    color:'rgba(255, 255, 255, 0.5)',backgroundColor:'transparent',
+    backgroundImage:el===root?'linear-gradient(rgb(0, 0, 0), rgb(20, 20, 20))':'none'})
+  const read = new Function(BALANCE_SCRIPT_SRC+'\nreturn readXhsProofPage')()
+  const {visual} = read(root)
+  assert.equal(visual.titleSize,45)
+  assert.equal(visual.bodySize,19.5)
+  assert.equal(visual.titleWeight,700)
+  assert.equal(visual.bodyWeight,400)
+  assert.equal(visual.paper,'#0A0A0A')
+  assert.equal(visual.bodyColor,'#858585')
+})
+
+test('无语义标题时将短行内片段合并为完整标题并同步字号', t => {
+  const { root, body, head, style, nodes, paths, sheet } = scene(t)
+  const hero = { ...body, childNodes:[], contains:n => [head,strong].includes(n) ||
+    [head,strong].includes(n.parentElement), querySelectorAll:() => [head,strong] }
+  const strong = { ...body, parentElement:hero }
+  head.parentElement = hero
+  nodes[0].textContent = '标题'
+  nodes.push({ parentElement:strong, textContent:'重点' })
+  paths.set(hero,'.hero')
+  paths.set(strong,'.mark')
+  globalThis.getComputedStyle = el => ({ ...style(el), display:[head,strong].includes(el) ? 'inline' : 'block',
+    fontSize:el === strong ? '70px' : style(el).fontSize })
+  const match = new Function(BALANCE_SCRIPT_SRC+'\nreturn tryVisualMatch')()
+  assert.equal(match(root,sheet,paths,() => 0,{titleSize:64}),'applied')
+  assert.match(sheet.textContent,/\.hero\{font-size:64px!important;line-height:1.2!important/)
+  assert.match(sheet.textContent,/\.mark\{font-size:inherit/)
 })

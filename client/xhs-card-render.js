@@ -193,7 +193,7 @@ async function prepareHtmlArtboard(card, opts, animations) {
     await Promise.all([...artboard.querySelectorAll('img')].map(img => img.decode().catch(() => {})))
     const balanceSheet = document.createElement('style')
     host.appendChild(balanceSheet)
-    let finalReport = balanceXhsArtboard(artboard, balanceSheet)
+    let finalReport = balanceXhsArtboard(artboard, balanceSheet, card?.visualMatch)
     if (finalReport?.shouldFallback && card?.html) {
       const fallbackHtml = synthesizeCardHtml(card, opts)
       if (fallbackHtml && fallbackHtml !== html) {

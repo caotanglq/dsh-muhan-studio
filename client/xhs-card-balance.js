@@ -1,4 +1,5 @@
-import { trialFreeLayout, readXhsPage } from './xhs-free-layout.js'
+import { normalizeVisualMatch } from '../src/xhs-visual-match.js'
+import { trialFreeLayout, readXhsPage, tryVisualMatch } from './xhs-free-layout.js'
 
 // Measure ink rather than panel backgrounds: a tall, nearly empty grid cell
 // otherwise looks indistinguishable from a full illustration.
@@ -399,7 +400,7 @@ function illustratedFlowRules(root, paths) {
   return rules.join('\n')
 }
 
-export function balanceXhsArtboard(root, sheet) {
+export function balanceXhsArtboard(root, sheet, visualMatch) {
   sheet.textContent = ''
   const alpine = Boolean(root.querySelector('.ap-layout'))
   const fullBleed = root.querySelector(':scope > .vn-sleeve, :scope > .nb-paper')
@@ -446,8 +447,19 @@ export function balanceXhsArtboard(root, sheet) {
   const smart = free && !root.classList.contains('is-free-original')
   const illustration = journal || (free && root.querySelector('[data-xhs-manual-font-size],[data-xhs-manual-line-height],[data-xhs-manual-height],[data-xhs-manual-gap]'))
     ? '' : illustratedFlowRules(root, paths)
-  const trial = smart ? trialFreeLayout(root, sheet, main, paths, measureOverflow, illustration) : null
-  let flowRules = free ? trial?.css || '' : journal ? journalFlowRules(main, paths) : illustration
+  let trial
+  if (free) {
+    const adapt = title => {
+      trial = smart ? trialFreeLayout(root, sheet, main, paths, measureOverflow, illustration, title) : null
+    }
+    const match = normalizeVisualMatch(visualMatch)
+    const status = match ? tryVisualMatch(root, sheet, paths, measureOverflow, match, adapt) : ''
+    // A rejected match must re-run the unmodified page, including its own label.
+    if (status !== 'applied') adapt()
+    root.dataset.matchStatus = status
+    root.dataset.bodyBase = trial?.bodyBase ? String(trial.bodyBase) : ''
+  }
+  let flowRules = free ? sheet.textContent : journal ? journalFlowRules(main, paths) : illustration
   if (!journal && !free && flowRules) {
     sheet.textContent = flowRules
     if (measureOverflow() > 3 || elements.some(el => el.matches('main,figure,p,figcaption') &&

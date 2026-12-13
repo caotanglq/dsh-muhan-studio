@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { buildLayerTree, readElementInspectorState } from '../client/xhs-dom-inspector.js'
 import { fitGrid, fitPreview } from '../client/xhs-editor-model.js'
 import { XHS_STYLE_PRESETS as CLIENT } from '../client/xhs-card-html.js'
 import { XHS_STYLE_PRESETS as SERVER } from '../src/derive-shared.js'
@@ -66,6 +67,16 @@ test('卡片悬停操作为白话加线条图标', async () => {
   assert.ok(actions.includes('放大第'))
   assert.ok(actions.includes('下载第'))
   assert.match(actions, /<svg/)
+
+  // 「精绘未完成」放在卡片底缘的 ws-cd-card-foot，不挤占顶部标题栏
+  const headStart = s.lastIndexOf('className="ws-cd-card-head"')
+  const headSlice = s.slice(headStart, i)
+  assert.ok(!headSlice.includes('ws-xe-missing'), '顶部标题栏不应塞入「精绘未完成」以免单行重叠')
+  assert.ok(s.includes('className="ws-cd-card-foot"'))
+  assert.ok(s.includes('ws-xe-missing-dot'))
+  const cssText = await readFile(new URL('../client/styles.css', import.meta.url), 'utf8')
+  assert.match(cssText, /\.ws-cd-card-actions\s*\{[^}]*position:\s*absolute/)
+  assert.match(cssText, /\.ws-cd-card-unit\.is-missing\s+\.ws-cd-viewport\s*\{[^}]*dashed/)
 })
 
 async function topbar() {
@@ -297,5 +308,28 @@ test('大图预览按可用宽高等比完整显示，横竖窗口均不裁切',
     assert.ok(Math.abs(1080 * zoom - width) < 1e-6)
     assert.ok(Math.abs(1440 * zoom - height) < 1e-6)
     assert.ok(w - width < 3 || h - height < 4)
+  }
+})
+
+test('小红书入口初始化整页属性时，宽高模式独立读取，未设置尺寸默认为自动', () => {
+  const attrs = new Map()
+  const root = {
+    tagName:'DIV', children:[], style:{},
+    getAttribute:key => attrs.get(key),
+    setAttribute:(key,value) => attrs.set(key,value),
+    querySelector:() => null,
+  }
+  const tree = buildLayerTree(root)
+  assert.equal(tree.id, 'root')
+  for (const [width,height,w,h] of [
+    [undefined,undefined,'auto','auto'],
+    ['100%','320px','fill','fixed'],
+    ['fit-content','100%','hug','fill'],
+    ['400px','fit-content','fixed','hug'],
+    ['auto','auto','auto','auto'],
+  ]) {
+    root.style = { width, height }
+    const { styles } = readElementInspectorState(root,tree.id)
+    assert.deepEqual([styles.widthMode, styles.heightMode], [w,h])
   }
 })

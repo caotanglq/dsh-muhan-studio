@@ -1,3 +1,4 @@
+import { compareDeckStyles, displayStyle } from './xhs-deck-style.js'
 import React from 'react'
 
 const two = n => String(n).padStart(2, '0')
@@ -84,9 +85,83 @@ function LayoutReview({ report, smartLayout, toggleLayout, disabled, inspect }) 
   )
 }
 
-export function XhsProofPanel({ report, groups, cards, inspect, edit, close, smartLayout, toggleLayout, disabled }) {
-  const [history, setHistory] = React.useState(false)
-  const showNotes = !report || (history && groups.length > 0)
+function DeckReview({ report, cards, deck, select, inspect, edit, align, disabled }) {
+  const { standard, pages, reference:active } = deck
+  const rows = pages
+  const applied = cards.flatMap((card,index) => card.visualMatch ? [{ index }] : [])
+  const changed = pages.filter(p => p.changes.length)
+  const ready = changed.filter(p => p.match && !['blocked','protected'].includes(p.visual.status))
+  const sample = (role) => ['Font','Size','Weight'].map(prop => role + prop)
+    .filter(key => standard[key] != null).map(key => displayStyle(key,standard[key])).join(' · ')
+  return (
+    <div className="ws-deck-review">
+      <section>
+        <div className="ws-proof-line">
+          <strong>内页基准</strong>
+          <select aria-label="选择风格参考页" value={active ?? ''} disabled={report.pending || rows.length < 2}
+            onChange={e => select(e.target.value === '' ? null : Number(e.target.value))}>
+            <option value="">自动 · 多数内页</option>
+            {rows.map(({ index }) => <option key={index} value={index}>第 {index+1} 页 · {cards[index].heading?.slice(0,12) || '内页'}</option>)}
+          </select>
+        </div>
+        {report.pending ? <p role="status">正在测量整套版面…</p> : <>
+          <div className="ws-deck-strip">
+            {pages.map(({ index, visual, changes }) => (
+              <button type="button" key={index} onClick={() => inspect(index)}
+                className={changes.length ? 'is-different' : ''} title={cards[index].heading}
+                aria-label={`查看第 ${index+1} 页${changes.length ? '，风格有差异' : ''}`}>
+                <i style={{ background:visual.paper, color:visual.titleColor || visual.bodyColor,
+                  fontFamily:visual.titleFont || visual.bodyFont, fontWeight:visual.titleWeight }}>{Array.from(cards[index].heading?.trim() || '文')[0]}</i>
+                {two(index+1)}
+              </button>
+            ))}
+          </div>
+          {['title','body'].map(role => sample(role) && <p key={role}>
+            <b>{role === 'title' ? '标题' : '正文'}</b>{sample(role)}
+          </p>)}
+          {standard.illustration && standard.illustration !== '无大幅插画' && <p><b>插画</b>{standard.illustration}</p>}
+          <p>{rows.length < 2 ? '至少需要两张可比较的内页。' :
+            active == null && rows.length < 3 ? '请指定一张参考页。自动判断至少需要三张内页。' :
+            !sample('title') && !sample('body') ? '字体层级未形成多数，可手选参考页。' :
+            changed.length ? `${changed.length} 页有差异。仅对齐字体、字号与字重，保留手动设置。` :
+            '可比较的项目未见明显差异。'}</p>
+        </>}
+        <div className="ws-proof-links">
+          {ready.length > 1 && <button type="button" className="ws-deck-apply" disabled={disabled}
+            onClick={() => align(ready)}>对齐 {ready.length} 页文字样式</button>}
+          {applied.length > 0 && <button type="button" disabled={disabled} onClick={() => align(applied,true)}>撤销全部对齐</button>}
+        </div>
+      </section>
+      {!report.pending && cards.map((card,index) => {
+        const row = pages.find(p => p.index === index)
+        const status = row?.visual.status
+        const changes = row?.changes || []
+        if (!changes.length && !card.visualMatch) return null
+        return <section key={index} className="ws-proof-row">
+          <button className="ws-proof-folio" type="button" onClick={() => inspect(index)}>{two(index+1)}</button>
+          <div className="ws-proof-copy">
+            <div className="ws-proof-line"><strong>{card.heading || '第 ' + (index+1) + ' 页'}</strong>
+              <button type="button" onClick={() => edit(index)}>调整</button>
+            </div>
+            {changes.map(c => <p key={c.key}><b>{c.label}</b>{c.from} → {c.to}{c.locked && ' · 手动设置'}</p>)}
+            {card.visualMatch && <p>{status === 'applied' ? '已对齐文字样式' : status === 'protected' ? '已保留手动设置' : '已保留原排版，请单独检查'}</p>}
+            <div className="ws-proof-links">
+              {row && ready.includes(row) && <button type="button" disabled={disabled} onClick={() => align([row])}>对齐文字样式</button>}
+              {card.visualMatch && <button type="button" disabled={disabled} onClick={() => align([{ index }],true)}>撤销对齐</button>}
+            </div>
+          </div>
+        </section>
+      })}
+    </div>
+  )
+}
+
+export function XhsProofPanel({ selectReference, align, report, groups, cards, inspect, edit, close, smartLayout, toggleLayout, disabled }) {
+  const [tab, setTab] = React.useState('current')
+  const showNotes = !report || (tab === 'notes' && groups.length > 0)
+  const showDeck = !showNotes && tab === 'deck'
+  const deck = report?.deck || compareDeckStyles([])
+  const count = deck.pages.filter(row => row.changes.length).length
   return (
     <>
       <header className="ws-proof-head">
@@ -96,21 +171,26 @@ export function XhsProofPanel({ report, groups, cards, inspect, edit, close, sma
         <button type="button" aria-label="关闭质检" onClick={close}><Glyph name="close" size={18} /></button>
       </header>
       <div className="ws-proof-switch" role="group" aria-label="质检内容">
-        {report && <button type="button" aria-pressed={!showNotes} onClick={() => setHistory(false)}>
+        {report && <button type="button" aria-pressed={!showNotes && !showDeck} onClick={() => setTab('current')}>
           当前排版 <span>{report.pending ? '…' : report.pages.length + ' 页'}</span>
         </button>}
-        {groups.length > 0 && <button type="button" aria-pressed={showNotes} onClick={() => setHistory(true)}>
+        {report && <button type="button" aria-pressed={showDeck} onClick={() => setTab('deck')}>
+          整套风格 {count > 0 && <span>{count} 页</span>}
+        </button>}
+        {groups.length > 0 && <button type="button" aria-pressed={showNotes} onClick={() => setTab('notes')}>
           生成建议 <span>{groups.length} 组</span>
         </button>}
       </div>
-      <div className="ws-proof-body" key={showNotes ? 'notes' : 'current'} tabIndex={0} aria-label={showNotes ? '生成建议' : '当前排版'}>
-        {!showNotes && toggleLayout && <LayoutReview report={report} smartLayout={smartLayout}
+      <div className="ws-proof-body" key={tab} tabIndex={0} aria-label={showNotes ? '生成建议' : showDeck ? '整套风格' : '当前排版'}>
+        {!showNotes && !showDeck && toggleLayout && <LayoutReview report={report} smartLayout={smartLayout}
           toggleLayout={toggleLayout} disabled={disabled} inspect={inspect} />}
         {showNotes ? <GenerationNotes groups={groups} edit={edit} />
+          : showDeck ? <DeckReview report={report} cards={cards} deck={deck} select={selectReference}
+            inspect={inspect} edit={edit} align={align} disabled={disabled} />
           : <LocalPages report={report} cards={cards} inspect={inspect} edit={edit} />}
       </div>
       <footer className="ws-proof-foot">
-        {showNotes ? '生成时的记录，仅供参考' : '本地检查 · 编辑后自动复检'}
+        {showNotes ? '生成时的记录，仅供参考' : showDeck ? '封面、金句和尾页独立排版' : '本地检查 · 编辑后自动复检'}
         <span>{!showNotes && toggleLayout ? '按当前排版导出' : '不影响导出'}</span>
       </footer>
     </>

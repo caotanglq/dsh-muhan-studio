@@ -1,6 +1,6 @@
 // 浏览器侧的状态：Host 状态的本地镜像，加上只属于界面的视图、弹窗等。
 import React from 'react'
-import { DERIVE_LIMITS } from '../src/derive-shared.js'
+import { DERIVE_LIMITS, validateXhsPrompt } from '../src/derive-shared.js'
 import { isNewerRelease } from '../src/version.js'
 import { normalizeUiPalette, normalizeUiSkin } from '../src/ui-skin-shared.js'
 import { homeInsightsSource, readsByDraft } from './draft-home-model.js'
@@ -896,6 +896,19 @@ export async function generateDerivative({
   runId = '',
 }) {
   const targetId = id ?? snap.data?.current?.id
+  let cleanDesignPrompt = ''
+  if (platform === 'xhs') {
+    try {
+      cleanDesignPrompt = validateXhsPrompt(designPrompt, {
+        maxChars: DERIVE_LIMITS.xhs.designPrompt,
+        label: '整套设计提示词',
+        status: 400,
+      })
+    } catch (err) {
+      toast(err.message, true)
+      return { ok: false }
+    }
+  }
   if (getHostKind() === 'antigravity' && !snap.data?.model) {
     const isXhs = platform === 'xhs'
     const resolvedVariant = variant || 'jike'
@@ -908,7 +921,7 @@ export async function generateDerivative({
       articleId: targetId,
       params: isXhs
         ? {
-          designPrompt: String(designPrompt ?? '').trim(),
+          designPrompt: cleanDesignPrompt,
           ...(stagedRefs.refToken ? { refToken: stagedRefs.refToken } : {}),
           ...(stagedRefs.count ? { referenceImageCount: stagedRefs.count } : {}),
         }
@@ -935,7 +948,7 @@ export async function generateDerivative({
       variant,
       ...(platform === 'xhs'
         ? {
-          designPrompt: String(designPrompt ?? ''),
+          designPrompt: cleanDesignPrompt,
           ...(cleanRefs.length ? { referenceImages: cleanRefs } : {}),
           async: true,
         }
@@ -957,6 +970,7 @@ export async function generateDerivative({
 }
 
 export async function redesignXhsCard({
+  styleReferenceIndex = null,
   repairOnly = false,
   id,
   cardIndex,
@@ -967,6 +981,17 @@ export async function redesignXhsCard({
   runId = '',
 }) {
   const targetId = id ?? snap.data?.current?.id
+  let cleanCardPrompt = ''
+  try {
+    cleanCardPrompt = validateXhsPrompt(cardPrompt, {
+      maxChars: DERIVE_LIMITS.xhs.cardPrompt,
+      label: '单页重绘提示词',
+      status: 400,
+    })
+  } catch (err) {
+    toast(err.message, true)
+    return { ok: false }
+  }
   if (getHostKind() === 'antigravity' && !snap.data?.model) {
     const targetRunId = runId || (snap.data?.current?.derivatives?.find(item => item.platform === 'xhs')?.id ?? '')
     const stagedRefs = await stageAntigravityCollabRefs(referenceImages, 2)
@@ -976,8 +1001,9 @@ export async function redesignXhsCard({
       articleId: targetId,
       params: {
         cardIndex,
+        ...(Number.isInteger(styleReferenceIndex) ? { styleReferenceIndex } : {}),
         ...(targetRunId ? { runId: targetRunId } : {}),
-        cardPrompt: String(cardPrompt ?? '').trim(),
+        cardPrompt: cleanCardPrompt,
         baseCardHash: String(baseCardHash ?? '').trim(),
         ...(stagedRefs.refToken ? { refToken: stagedRefs.refToken } : {}),
         ...(stagedRefs.count ? { referenceImageCount: stagedRefs.count } : {}),
@@ -998,7 +1024,8 @@ export async function redesignXhsCard({
       ...(repairOnly ? { repairOnly, runId: activeRunId } : {}),
       id: targetId,
       cardIndex,
-      cardPrompt: String(cardPrompt ?? ''),
+      ...(Number.isInteger(styleReferenceIndex) ? { styleReferenceIndex } : {}),
+      cardPrompt: cleanCardPrompt,
       ...(cleanRefs.length ? { referenceImages: cleanRefs } : {}),
       baseCardHash: String(baseCardHash ?? ''),
     })

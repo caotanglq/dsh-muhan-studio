@@ -14,7 +14,7 @@ import { applyMarkdownReimport, planMarkdownReimport } from './markdown-reimport
 import { generateInlineImage, inlineDiagramAssetEntries, readInlineAsset, readInlineImage, recordInlineDiagramVersion, removeInlineImageFiles, removeInlineImages, removeOrphanInlineImages, saveInlineImage } from './inline-assets.js'
 import { deleteDerivative, deleteXhsRun, derivativesView, extractArticleImages, generateDerivative, redesignXhsCard, selectXhsRun, updateDerivative, xhsRunsView } from './derive.js'
 import { toPortableMarkdown } from './derive-markdown.js'
-import { DERIVE_PLATFORMS } from './derive-shared.js'
+import { DERIVE_LIMITS, DERIVE_PLATFORMS, validateXhsPrompt } from './derive-shared.js'
 import { coverRuns, duplicateArticle } from './duplicate-article.js'
 import { analyzeInlineDiagrams, DIAGRAM_KINDS, inlineAnchorOccupied, insertDiagramBlock, sourceHash } from './inline-diagrams.js'
 import { loadInlineStyle, readInlineStyleCatalog } from './inline-skill.js'
@@ -2999,6 +2999,18 @@ export async function route(deps, req, res) {
       if (body.platform !== 'xhs' && article.derivatives?.[body.platform]?.editedAt && body.confirmOverwrite !== true) {
         return json(res, 409, { error: '这份派生稿你手动改过，重新生成会覆盖。', code: 'edited' })
       }
+      let designPrompt = ''
+      if (body.platform === 'xhs') {
+        try {
+          designPrompt = validateXhsPrompt(typeof body.designPrompt === 'string' ? body.designPrompt : '', {
+            maxChars: DERIVE_LIMITS.xhs.designPrompt,
+            label: '整套设计提示词',
+            status: 400,
+          })
+        } catch (err) {
+          return json(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) })
+        }
+      }
       const jobs = deriveJobSet(store)
       const lockKey = `${article.id}:${body.platform}`
       if (jobs.has(lockKey)) return json(res, 409, { error: '这个平台的派生正在生成，请稍候。' })
@@ -3042,7 +3054,7 @@ export async function route(deps, req, res) {
               id: article.id,
               platform: 'xhs',
               variant: body.variant,
-              designPrompt: typeof body.designPrompt === 'string' ? body.designPrompt : '',
+              designPrompt,
               referenceImages: Array.isArray(body.referenceImages) ? body.referenceImages : [],
               confirmOverwrite: body.confirmOverwrite === true,
               progressive: true,
@@ -3076,7 +3088,7 @@ export async function route(deps, req, res) {
           id: article.id,
           platform: body.platform,
           variant: body.variant,
-          designPrompt: typeof body.designPrompt === 'string' ? body.designPrompt : '',
+          designPrompt,
           referenceImages: Array.isArray(body.referenceImages) ? body.referenceImages : [],
           confirmOverwrite: body.confirmOverwrite === true,
         })
@@ -3096,6 +3108,16 @@ export async function route(deps, req, res) {
       if (!Number.isInteger(cardIndex) || cardIndex < 0) {
         return json(res, 400, { error: '无效的卡片页码。' })
       }
+      let cardPrompt = ''
+      try {
+        cardPrompt = validateXhsPrompt(typeof body.cardPrompt === 'string' ? body.cardPrompt : '', {
+          maxChars: DERIVE_LIMITS.xhs.cardPrompt,
+          label: '单页重绘提示词',
+          status: 400,
+        })
+      } catch (err) {
+        return json(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) })
+      }
       const jobs = deriveJobSet(store)
       const lockKey = `${article.id}:xhs`
       if (jobs.has(lockKey)) return json(res, 409, { error: '小红书卡片正在生成或重设计，请稍候。' })
@@ -3106,10 +3128,11 @@ export async function route(deps, req, res) {
       try {
         await redesignXhsCard(ctx, store, {
           repairOnly: body.repairOnly === true,
+          styleReferenceIndex: Number.isInteger(body.styleReferenceIndex) ? body.styleReferenceIndex : null,
           runId: typeof body.runId === 'string' ? body.runId : '',
           id: article.id,
           cardIndex,
-          cardPrompt: typeof body.cardPrompt === 'string' ? body.cardPrompt : '',
+          cardPrompt,
           referenceImages: Array.isArray(body.referenceImages) ? body.referenceImages : [],
           baseCardHash: typeof body.baseCardHash === 'string' ? body.baseCardHash : '',
         })

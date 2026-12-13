@@ -11,10 +11,10 @@ function hasCollision(rects) {
     const a = sorted[i]
     for (let j = i + 1; j < sorted.length && sorted[j].top < a.bottom; j++) {
       const b = sorted[j]
-      if (a.node === b.node) continue
+      if (a.node === b.node && Math.abs(a.top-b.top) < 1) continue
       const width = Math.min(a.right, b.right) - Math.max(a.left, b.left)
       const height = Math.min(a.bottom, b.bottom) - b.top
-      if (width > 10 && height > Math.min(a.bottom - a.top, b.bottom - b.top) * .42) return true
+      if (width > 10 && height > Math.min(a.bottom - a.top, b.bottom - b.top) * (a.node === b.node ? .18 : .42)) return true
     }
   }
   return false
@@ -341,8 +341,21 @@ function freeCandidates(root, main, paths, initial, profile, dense, artPage, tit
   return plans
 }
 
-export function trialFreeLayout(root, sheet, main, paths, overflow, illustration) {
-  const title = primaryTitle(root, main)
+function safeComposition(initial, next, copy = new Set(initial.ink.filter(t => t.node).map(t => t.node))) {
+  if (!next || next.clipped || next.overlap || next.pending || next.media.length < initial.media.length ||
+      (!initial.distorted && next.distorted)) return false
+  if (initial.media.some(old => {
+    const item = next.media.find(r => r.el === old.el)
+    return !item || (item.cut && !old.cut) || [...item.covered].some(node => !old.covered.has(node))
+  })) return false
+  const visible = new Set(next.ink.map(r => r.node))
+  if ([...copy].some(node => !visible.has(node))) return false
+  return true
+}
+
+export function trialFreeLayout(root, sheet, main, paths, overflow, illustration, matchedTitle) {
+  const base = sheet.textContent
+  const title = matchedTitle || primaryTitle(root, main)
   const initial = readXhsPage(root, true)
   if (!initial || initial.pending || !initial.text.length) return null
   const artPage = initial.intentionalSpace
@@ -352,23 +365,252 @@ export function trialFreeLayout(root, sheet, main, paths, overflow, illustration
   // Avoid making small changes to an already well-balanced composition.
   if (!dense && !profile.sparse && !profile.heading && !initial.distorted && profile.score < 2 && !illustration) return null
   const copy = new Set(initial.ink.filter(r => r.node).map(r => r.node))
+  const body = visualRoles(root,initial).body[0]
+  const bodyBase = body && parseFloat(getComputedStyle(body).fontSize)
   let best = { css:'', label:'', score:dense ? Infinity : profile.score, gap:initial.gap }
   for (const plan of plans) {
-    sheet.textContent = plan.css
+    sheet.textContent = base + plan.css
     if (overflow() > 3 || root.scrollWidth > 1083) continue
     const next = readXhsPage(root, true)
-    if (!next || next.clipped || next.overlap || next.pending || next.media.length < initial.media.length ||
-        (!initial.distorted && next.distorted)) continue
-    if (initial.media.some(old => {
-      const item = next.media.find(r => r.el === old.el)
-      return !item || (item.cut && !old.cut) || [...item.covered].some(node => !old.covered.has(node))
-    })) continue
-    const visible = new Set(next.ink.map(r => r.node))
-    if ([...copy].some(node => !visible.has(node))) continue
+    if (!safeComposition(initial,next,copy)) continue
     const candidate = layoutProfile(next, title, artPage)
     if (candidate.heading > profile.heading + 1 || candidate.score + 1 >= best.score) continue
     best = { ...plan, score:candidate.score, gap:next.gap }
   }
-  sheet.textContent = best.css
+  sheet.textContent = base + best.css
+  if (best.css && bodyBase && parseFloat(getComputedStyle(body).fontSize) !== bodyBase) best.bodyBase = bodyBase
   return best
+}
+
+// Compare like roles only. Numbers, labels and small secondary notes must not
+// become the body reference just because they have the largest type.
+function visualRoles(root, page) {
+  const main = root.querySelector(':scope > main, .cd-main, main')
+  let title = primaryTitle(root, main)
+  if (!title || !page.text.some(t => title.contains(t.el))) {
+    const candidates = new Map()
+    for (const t of page.text) {
+      if (t.meta || t.size < 40 || t.el.closest('header,footer,svg,code,pre,table')) continue
+      let block = t.el
+      while (block && ['inline','contents'].includes(getComputedStyle(block).display)) block = block.parentElement
+      if (!block || block === root || block === main) continue
+      const group = candidates.get(block) || { el:block, size:0, copy:'' }
+      group.size = Math.max(group.size,t.size)
+      group.copy += t.copy
+      candidates.set(block,group)
+    }
+    title = [...candidates.values()].filter(t => t.copy.length >= 4 && /\p{L}/u.test(t.copy))
+      .sort((a,b) => b.size-a.size)[0]?.el
+  }
+  const blocks = bodyBlocks(page.text,title).filter(b => b.size >= 18 &&
+    !b.el.closest('figcaption,aside,blockquote') && /\p{L}/u.test(b.copy))
+  const groups = new Map()
+  for (const { el, size, copy } of blocks) {
+    const cs = getComputedStyle(el)
+    const key = [cs.fontFamily, cs.fontWeight, Math.round(size)].join('|')
+    if (!groups.has(key)) groups.set(key, { length:0, elements:[] })
+    const group = groups.get(key)
+    group.length += copy.length
+    group.elements.push(el)
+  }
+  const group = [...groups.values()].sort((a,b) => b.length-a.length)[0]
+  const body = group?.length >= 12 ? group.elements : []
+  return { title:title ? [title] : [], body }
+}
+
+function lockedType(el, prop) {
+  const attr = { Font:'font-family', Size:'font-size', Weight:'font-weight' }[prop]
+  const selector = '[data-xhs-manual-' + attr + '],[data-xhs-manual-type]'
+  return Boolean(el.closest(selector) || el.querySelector(selector))
+}
+
+function elementZoom(el,root) {
+  let zoom = 1
+  for (let node = el; node && node !== root; node = node.parentElement) zoom *= parseFloat(getComputedStyle(node).zoom) || 1
+  return zoom
+}
+
+// Computed CSS colors are normally serialized as rgb()/rgba(). Approximate
+// gradient paper by the mean of its composited stops rather than the root tint.
+function rgbChannels(value, paper = [255,255,255]) {
+  const hit = /^rgba?\(\s*([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(value)
+  if (!hit) return null
+  const alpha = Number(hit[4] ?? 1)
+  return paper.map((c,i) => c*(1-alpha) + Number(hit[i+1])*alpha)
+}
+
+function colorHex(channels) {
+  return channels && '#' + channels.map(n => Math.round(n).toString(16).padStart(2,'0')).join('').toUpperCase()
+}
+
+function paperChannels(el, underneath) {
+  const cs = getComputedStyle(el)
+  const paper = rgbChannels(cs.backgroundColor,underneath) || underneath
+  if (!cs.backgroundImage?.includes('gradient(')) return paper
+  const stops = (cs.backgroundImage.match(/rgba?\([^)]+\)/g) || []).map(s => rgbChannels(s,paper)).filter(Boolean)
+  return stops.length ? paper.map((_,i) => stops.reduce((sum,c) => sum+c[i],0)/stops.length) : paper
+}
+
+function pagePalette(root, board, page) {
+  let paper = paperChannels(root,[255,255,255])
+  let surface = root
+  while (surface) {
+    surface = [...surface.children].find(el => {
+      if (el.matches('svg,img,[data-xhs-decor]')) return false
+      const r = el.getBoundingClientRect()
+      return r.height >= board.height*.9 && r.width >= board.width*.85 && getComputedStyle(el).visibility === 'visible'
+    })
+    if (surface) paper = paperChannels(surface,paper)
+  }
+  const scores = new Map()
+  const count = (value,weight) => {
+    const color = rgbChannels(value,paper)
+    if (!color || Math.max(...color)-Math.min(...color) < 50) return
+    const hex = colorHex(color)
+    scores.set(hex,(scores.get(hex) || 0)+weight)
+  }
+  for (const t of page.text) count(t.color,t.el.closest('em,strong,mark,[class*="accent"],.cd-hl') ? 4 : 1)
+  for (const m of page.media) {
+    if (m.img) continue
+    for (const shape of [...m.el.querySelectorAll('path,circle,rect,polygon,line')].slice(0,24)) {
+      const cs = getComputedStyle(shape)
+      count(cs.fill,.25)
+      count(cs.stroke,.25)
+    }
+  }
+  return { paper, accent:[...scores].sort((a,b) => b[1]-a[1])[0]?.[0] }
+}
+
+function pageFurniture(root, page, board, scale) {
+  const find = selector => [...root.querySelectorAll(selector)].find(el => {
+    const box = el.getBoundingClientRect()
+    const style = getComputedStyle(el)
+    return box.height && box.width && style.visibility === 'visible' && Number(style.opacity) > 0 &&
+      box.bottom > board.top && box.top < board.bottom
+  })
+  const header = find('header,.cd-header,[class$="-head"],[class$="-header"],[class*="masthead"]')
+  const footer = find('footer,.cd-footer,[class$="-foot"],[class$="-footer"]')
+  const folio = find('[class*="folio"],[class*="page-no"],[class*="pageno"],[class*="page-num"],[data-page-number]')
+  const main = find('main,.cd-main')
+  const visual = {
+    header:Boolean(header), footer:Boolean(footer),
+    folio:Boolean(folio || page.text.some(t => /(?:^|\D)\d{1,2}\s*[/／]\s*\d{1,2}(?:\D|$)/.test(t.copy) &&
+      (header?.contains(t.el) || footer?.contains(t.el) || t.meta)) ||
+      [header,footer].some(el => el && /(?:^|\D)\d{1,2}\s*[/／]\s*\d{1,2}(?:\D|$)/.test(el.textContent))),
+  }
+  if (footer) visual.foot = Math.round((board.bottom-footer.getBoundingClientRect().bottom)/scale)
+  if (main) {
+    const cs = getComputedStyle(main)
+    const padding = (parseFloat(cs.paddingLeft)||0) + (parseFloat(cs.paddingRight)||0)
+    visual.width = Math.round(main.getBoundingClientRect().width/scale - padding*elementZoom(main,root))
+  }
+  return visual
+}
+
+export function readXhsProofPage(root) {
+  const page = readXhsPage(root,true)
+  if (!page) return null
+  const roles = visualRoles(root,page)
+  const board = root.getBoundingClientRect()
+  const scale = board.height / 1440
+  const { paper, accent } = pagePalette(root,board,page)
+  const visual = { locked:[], status:root.dataset.matchStatus || '', paper:colorHex(paper), accent,
+    ...pageFurniture(root,page,board,scale) }
+  for (const [role, elements] of Object.entries(roles)) {
+    const el = elements[0]
+    if (!el) continue
+    // A hero wrapper can inherit body type while inline runs carry the display size.
+    const run = role === 'title' && page.text.filter(t => el.contains(t.el)).sort((a,b) => b.size-a.size)[0]
+    const sample = run && run.size > parseFloat(getComputedStyle(el).fontSize)*elementZoom(el,root) ? run.el : el
+    const style = getComputedStyle(sample)
+    visual[role+'Font'] = style.fontFamily
+    const zoom = elementZoom(sample,root)
+    visual[role+'Size'] = Math.round(parseFloat(style.fontSize)*zoom*10)/10
+    if (role === 'body' && Number(root.dataset.bodyBase) > 0) {
+      visual.bodyBase = Math.round(Number(root.dataset.bodyBase)*zoom*10)/10
+    }
+    const weight = ({ normal:400, bold:700 })[style.fontWeight] ?? Number(style.fontWeight)
+    if (Number.isFinite(weight)) visual[role+'Weight'] = weight
+    visual[role+'Color'] = colorHex(rgbChannels(style.color,paper))
+    for (const prop of ['Font','Size','Weight']) {
+      if (elements.some(node => lockedType(node,prop))) visual.locked.push(role+prop)
+    }
+  }
+  const title = roles.title[0]
+  if (title && ['left','start'].includes(getComputedStyle(title).textAlign)) {
+    const lines = page.ink.filter(t => t.node && title.contains(t.node))
+    if (lines.length) visual.left = Math.round(Math.min(...lines.map(t => t.left)))
+  }
+  // Exclude screenshots from motif comparisons. Read painted SVG marks only.
+  if (!page.hasImage) {
+    const art = page.media.filter(m => !m.img && (m.bottom-m.top)*(m.right-m.left) >= 90000)
+    if (!art.length) visual.illustration = '无大幅插画'
+    else {
+      let fills = 0, strokes = 0
+      for (const m of art) {
+        const shapes = m.el.querySelectorAll('path,polygon,circle,ellipse,polyline,line')
+        for (const shape of [...shapes].slice(0,48)) {
+          if (shape.closest('defs,clipPath,mask')) continue
+          const cs = getComputedStyle(shape)
+          if (cs.fill !== 'none' && shape.localName !== 'line') fills++
+          if (cs.stroke !== 'none') strokes++
+        }
+      }
+      visual.illustration = strokes > 2*fills ? '线描' : fills > 2*strokes ? '色块' : '图形混排'
+    }
+  }
+  // Do not keep live DOM references in the React quality snapshot.
+  delete page.ink
+  delete page.media
+  for (const t of page.text) delete t.el
+  return { ...page, visual }
+}
+
+export function tryVisualMatch(root, sheet, paths, overflow, match, adapt) {
+  const before = readXhsPage(root,true)
+  if (!before || before.pending) return 'blocked'
+  const roles = visualRoles(root,before)
+  const base = sheet.textContent
+  const css = []
+  for (const [role, elements] of Object.entries(roles)) {
+    for (const el of elements) {
+      const styles = []
+      for (const [prop, attr] of [['Font','font-family'],['Size','font-size'],['Weight','font-weight']]) {
+        const value = match[role+prop]
+        if (!value || lockedType(el,prop)) continue
+        const size = prop === 'Size'
+        const target = size ? Math.round(value / elementZoom(el,root)*100)/100 : value
+        styles.push(attr + ':' + target + (size ? 'px' : '') + '!important')
+        if (size && !el.closest('[data-xhs-manual-line-height]')) {
+          styles.push('line-height:' + (role === 'title' ? '1.2' : '1.48') + '!important')
+        }
+      }
+      if (!styles.length) continue
+      css.push(paths.get(el) + '{' + styles.join(';') + '}')
+      // Inline accents may have explicit sizes. Keep their color and emphasis.
+      if (role === 'title') {
+        for (const child of el.querySelectorAll?.('span,strong,b,em,mark,i') || []) {
+          const inherit = []
+          if (match.titleFont && !lockedType(el,'Font')) inherit.push('font-family:inherit!important')
+          if (match.titleSize && !lockedType(el,'Size')) {
+            inherit.push('font-size:inherit!important')
+            if (!child.closest('[data-xhs-manual-line-height]')) inherit.push('line-height:inherit!important')
+          }
+          if (inherit.length) css.push(paths.get(child) + '{' + inherit.join(';') + '}')
+        }
+      }
+    }
+  }
+  if (!css.length) return 'protected'
+  const heading = headingPenalty(before.ink, roles.title[0])
+  sheet.textContent = base + '\n' + css.join('\n')
+  const title = roles.title[0]
+  adapt?.(title)
+  const next = readXhsPage(root,true)
+  if (overflow() > 3 || root.scrollWidth > 1083 || !safeComposition(before,next) ||
+      headingPenalty(next.ink,title) > heading + 1) {
+    sheet.textContent = base
+    return 'blocked'
+  }
+  return 'applied'
 }

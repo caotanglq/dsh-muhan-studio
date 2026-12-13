@@ -1,6 +1,8 @@
 // Measure rendered glyphs in 1080 × 1440 coordinates. No model calls or DOM writes.
 import { computeDomTopologySignature, missingXhsSvgCopy, numberTokens, stripHtmlToText, xhsFactText } from '../src/derive-shared.js'
 
+import { compareDeckStyles } from './xhs-deck-style.js'
+
 const compact = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 export { readXhsPage } from './xhs-free-layout.js'
 
@@ -10,9 +12,10 @@ function dominant(values) {
   return [...counts].find(([, n]) => n >= 3 && n >= values.length * .75)?.[0]
 }
 
-export function auditXhsDeck(cards, pages) {
+export function auditXhsDeck(cards, pages, reference = null) {
   const results = []
   const interiors = []
+  const rows = []
   let pending = false
   cards.forEach((card, index) => {
     const page = pages[index]
@@ -56,6 +59,11 @@ export function auditXhsDeck(cards, pages) {
       if (!artPage && !page.intentionalSpace && !page.pending && (page.gap >= 320 || (page.end > 0 && page.end < 990))) {
         add('留白偏多', '检查是否有意留白，可放大正文或拉开段落层次。')
       }
+      if (html && page.visual && !artPage && kind !== 'end' && !page.fallback && !page.broken && copy && !page.clipped &&
+          !page.overlap && !violations.includes('canvas_overflow') && !violations.includes('footer_overlap') &&
+          (page.visual.titleFont || page.visual.bodyFont)) {
+        rows.push({ index, visual:page.visual, artwork:page.artwork })
+      }
       if (html && !artPage && kind !== 'end' && body.length && !page.fallback) {
         const lead = body.reduce((a, b) => a.size >= b.size ? a : b)
         interiors.push({ issues, font: lead.font, color: lead.color, art: page.artwork,
@@ -64,17 +72,27 @@ export function auditXhsDeck(cards, pages) {
     }
     results.push({ index, issues })
   })
+  const deck = compareDeckStyles(pending ? [] : rows, reference)
+  for (const row of deck.pages) {
+    const issues = results[row.index].issues
+    if (row.visual.status === 'blocked') issues.push({ label:'已保留本页排版', advice:'统一字样可能造成挤压或遮挡，请单独检查。' })
+    if (row.changes.length) {
+      const advice = row.changes.map(c => c.label + ' ' + c.from + ' → ' + c.to + (c.locked ? '（手动设置）' : '')).join('，')
+      const source = deck.reference == null ? '整套风格' : '第 ' + (deck.reference+1) + ' 页'
+      issues.push({ label:'与' + source + '有差异', advice:advice + '。' })
+    }
+  }
   if (!pending && interiors.length >= 4) {
     const common = key => dominant(interiors.map(p => p[key]))
     const font = common('font'), color = common('color'), art = common('art'), layout = common('layout')
     for (const p of interiors) {
-      if (font && color && p.font !== font && p.color !== color) p.issues.push({ label:'字体与配色有变化', advice:'对照相邻内页，核对标题字体和配色。' })
-      if (art && !p.art) p.issues.push({ label:'插画较少', advice:'核对是否需要延续其他内页的主视觉。' })
+      if (!rows.length && font && color && p.font !== font && p.color !== color) p.issues.push({ label:'字体与配色有变化', advice:'对照相邻内页，核对标题字体和配色。' })
+      if (!rows.length && art && !p.art) p.issues.push({ label:'插画较少', advice:'核对是否需要延续其他内页的主视觉。' })
     }
     if (layout) interiors.find(p => p.layout === layout).issues.push({ label:'多页结构相似', advice:'如果内容适合，可将本页改用对比、流程或图解。' })
   }
   const improved = pages.flatMap((page, index) => page?.changes ? [{ index, changes: page.changes }] : [])
-  return { pending, improved, pages: results.filter(p => p.issues.length) }
+  return { pending, improved, deck, pages: results.filter(p => p.issues.length) }
 }
 
 export function qualityPrompt(issues) {

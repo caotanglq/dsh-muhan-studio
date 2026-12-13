@@ -19,6 +19,7 @@ import {
   themeVarsToCssText,
 } from '../client/xhs-card-html.js'
 import { renderCardAmbientDecor } from '../client/xhs-card-decor.js'
+import { normalizeVisualMatch } from './xhs-visual-match.js'
 import { xhsClipboardText } from './derive-shared.js'
 
 const execFileAsync = promisify(execFile)
@@ -165,7 +166,7 @@ ${BALANCE_SCRIPT_SRC}
   if (!root || !sheet) return
   var run = function () {
     try {
-      var report = balanceXhsArtboard(root, sheet)
+      var report = balanceXhsArtboard(root, sheet, fallbackUsed ? null : ${JSON.stringify(normalizeVisualMatch(card?.visualMatch))})
       if (report && report.shouldFallback && fallbackHtml && !fallbackUsed) {
         fallbackUsed = true
         if (mainStyle) mainStyle.textContent = fallbackCss

@@ -1,6 +1,8 @@
 import { XHS_DESIGN_STYLE_OPTIONS, resolveXhsLayoutStyle } from '../src/xhs-style-kits.js'
 import { XhsProofPanel } from './xhs-proof-panel.jsx'
-import { auditXhsDeck, readXhsPage, qualityPrompt, groupXhsWarnings } from './xhs-quality.js'
+import { applyDeckMatches } from './xhs-deck-style.js'
+import { readXhsProofPage } from './xhs-free-layout.js'
+import { auditXhsDeck, qualityPrompt, groupXhsWarnings } from './xhs-quality.js'
 import { balanceXhsArtboard } from './xhs-card-balance.js'
 import { fitGrid, fitPreview } from './xhs-editor-model.js'
 import React from 'react'
@@ -13,6 +15,7 @@ import {
   XHS_DECK_STYLES,
   cardContentVersion,
   charCount,
+  measureXhsPromptPaste,
   threadClipboardText,
   weightedLength,
   xhsClipboardText,
@@ -986,7 +989,7 @@ function resolveShadowTarget(event, rootEl) {
   return event?.target || rootEl
 }
 
-function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, themeVars, styleText, fallbackStyleText = '', onArtboardReady }) {
+function XhsArtboardShadow({ visualMatch, html, fallbackHtml = '', decorSvg = '', className, themeVars, styleText, fallbackStyleText = '', onArtboardReady }) {
   const hostRef = React.useRef(null)
   const trackArtboard = Boolean(onArtboardReady)
   const onReadyRef = React.useRef(onArtboardReady)
@@ -1031,7 +1034,7 @@ function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, 
       shadow.appendChild(balanceSheet)
     }
     const balance = () => {
-      let finalReport = balanceXhsArtboard(rootEl, balanceSheet)
+      let finalReport = balanceXhsArtboard(rootEl, balanceSheet, rootEl.dataset.fallbackApplied === '1' ? null : visualMatch)
       if (finalReport?.shouldFallback && fallbackHtml && fallbackHtml !== html && rootEl.dataset.fallbackApplied !== '1') {
         rootEl.dataset.fallbackApplied = '1'
         if (fallbackStyleText) styleEl.textContent = fallbackStyleText
@@ -1062,7 +1065,7 @@ function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, 
       rootEl.removeEventListener('load', balance, true)
       rootEl.removeEventListener('error', balance, true)
     }
-  }, [html, fallbackHtml, decorSvg, className, themeVars, styleText, fallbackStyleText, trackArtboard])
+  }, [visualMatch, html, fallbackHtml, decorSvg, className, themeVars, styleText, fallbackStyleText, trackArtboard])
 
   React.useLayoutEffect(() => () => {
     onReadyRef.current?.(null)
@@ -1098,7 +1101,7 @@ const HistoryCover = React.memo(function HistoryCover({ payload, styleId, author
     const customCss = payload.customCss || ''
     return (
       <div className="ws-cd-scale-layer">
-        <XhsArtboardShadow
+        <XhsArtboardShadow visualMatch={card?.visualMatch}
           html={ensureCardHtml(card, options)}
           fallbackHtml={card.html ? synthesizeCardHtml(card, options) : ''}
           decorSvg={renderCardAmbientDecor({
@@ -1197,7 +1200,7 @@ function XeIcon({ d, size = 15 }) {
   )
 }
 
-function usePageQuality(draft, refs, stageMode, zoom, palette, comparedRuns) {
+function usePageQuality(draft, refs, stageMode, zoom, palette, comparedRuns, reference) {
   const [snapshot, setSnapshot] = React.useState(null)
   React.useEffect(() => {
     if (!draft) {
@@ -1211,9 +1214,8 @@ function usePageQuality(draft, refs, stageMode, zoom, palette, comparedRuns) {
       if (disposed) return
       clearTimeout(timeout)
       timeout = setTimeout(() => {
-        const pages = roots.map(root => root?.isConnected ? readXhsPage(root) : null)
-        const report = auditXhsDeck(draft.cards, pages)
-        setSnapshot({ draft, report })
+        const pages = roots.map(root => root?.isConnected ? readXhsProofPage(root) : null)
+        setSnapshot({ draft, pages })
       }, 120)
     }
     for (const root of roots) {
@@ -1231,8 +1233,10 @@ function usePageQuality(draft, refs, stageMode, zoom, palette, comparedRuns) {
       }
     }
   }, [draft, refs, stageMode, zoom, palette, comparedRuns])
-  if (!draft) return null
-  return snapshot?.draft === draft ? snapshot.report : { pending: true, pages: [] }
+  return React.useMemo(() => {
+    if (!draft) return null
+    return snapshot?.draft === draft ? auditXhsDeck(draft.cards, snapshot.pages, reference) : { pending:true, pages:[] }
+  }, [snapshot, draft, reference])
 }
 
 function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
@@ -1275,14 +1279,18 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   const [paletteOpen, setPaletteOpen] = React.useState(false)
   const [comparedRunIds, setComparedRunIds] = React.useState(null)
   const [runDeleteConfirm, setRunDeleteConfirm] = React.useState(null)
+  const [styleSource, setStyleSource] = React.useState(null)
+  const reference = styleSource && styleSource.articleId === article.id && styleSource.run === activeRunId ? styleSource.index : null
   const [warningsOpen, setWarningsOpen] = React.useState(false)
   const [layerTree, setLayerTree] = React.useState(null)
   const [inspector, setInspector] = React.useState(null)
   const [tagInput, setTagInput] = React.useState('')
   const [coverTagInput, setCoverTagInput] = React.useState('')
   const [designPrompt, setDesignPrompt] = React.useState(draft?.designPrompt || '')
+  const [designPasteOver, setDesignPasteOver] = React.useState(null)
   const [deckRefImages, setDeckRefImages] = React.useState([])
   const [cardPrompt, setCardPrompt] = React.useState('')
+  const [cardPasteOver, setCardPasteOver] = React.useState(null)
   const [cardRefImages, setCardRefImages] = React.useState([])
   const [redesignConfirm, setRedesignConfirm] = React.useState(null)
   const [pendingRedesignOffer, setPendingRedesignOffer] = React.useState(null)
@@ -1511,6 +1519,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
     setTagInput('')
     setCoverTagInput('')
     setCardPrompt('')
+    setCardPasteOver(null)
     setDeckRefImages([])
     setCardRefImages([])
     setPromptPopoverOpen(false)
@@ -1521,6 +1530,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
     setRedesignConfirm(null)
     setPendingRedesignOffer(null)
     setDesignPrompt(record?.payload?.designPrompt || '')
+    setDesignPasteOver(null)
     setLightboxIndex(null)
     setLightboxRunId(null)
     setCropImageSrc('')
@@ -1533,6 +1543,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   React.useEffect(() => {
     if (record?.payload?.designPrompt !== undefined) {
       setDesignPrompt(record.payload.designPrompt || '')
+      setDesignPasteOver(null)
     }
   }, [record?.id, record?.createdAt])
 
@@ -1595,6 +1606,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   React.useEffect(() => {
     setCoverTagInput('')
     setCardPrompt('')
+    setCardPasteOver(null)
     setCardRefImages([])
     setSelectedElId('root')
     setCollapsedTreeIds(new Set())
@@ -1714,7 +1726,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   React.useEffect(() => () => { repairGuard.current = null }, [article.id, activeRunId])
   const activeVisible = stageMode !== 'compare' || comparedRuns.some(run => run.id === activeRunId)
   const freeDesign = activeVisible && cards.length > 0 && !resolveXhsLayoutStyle(draft.designPrompt)
-  const quality = usePageQuality(freeDesign && !xhsJob ? draft : null, artboardRefs, stageMode, zoom, palette, comparedRuns)
+  const quality = usePageQuality(freeDesign && !xhsJob ? draft : null, artboardRefs, stageMode, zoom, palette, comparedRuns, reference)
   const pageIssues = index => quality?.pages.find(p => p.index === index)?.issues
   const qualityMark = index => {
     const issues = pageIssues(index)
@@ -1809,6 +1821,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
       id: article.id,
       cardIndex: index,
       cardPrompt: customPrompt,
+      styleReferenceIndex: reference === index ? null : reference,
       referenceImages,
       baseCardHash: cardContentVersion(targetServerCard),
       expectedDraftCardHash,
@@ -1818,6 +1831,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
       setSelectedIndex(index)
       setSelectedElId('root')
       setCardPrompt('')
+      setCardPasteOver(null)
       setCardRefImages([])
       if (res.localChanged && res.card) {
         setPendingRedesignOffer({ index, card: res.card })
@@ -1832,6 +1846,11 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   const handleRedesignCard = async (index, customPrompt = '', referenceImages = []) => {
     const serverCard = record?.payload?.cards?.[index] || cards[index]
     if (!serverCard || busy || archived) return
+    const promptLen = charCount(customPrompt)
+    if (promptLen > DERIVE_LIMITS.xhs.cardPrompt) {
+      toast(`单页重绘提示词超出 ${DERIVE_LIMITS.xhs.cardPrompt} 字上限（当前 ${promptLen} 字，多出 ${promptLen - DERIVE_LIMITS.xhs.cardPrompt} 字），未自动截断，请精简后再重做。`, true)
+      return
+    }
     if (hasUnsavedXhsCardDraft(record, draftEntry, index)) {
       setRedesignConfirm({ index, cardPrompt: customPrompt, referenceImages })
       return
@@ -1902,7 +1921,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
       designPrompt: draft?.designPrompt || '',
       artDirection: draft?.artDirection || null,
     })
-    updateCard(idx, { ...(overrideCard || {}), html: freshHtml })
+    updateCard(idx, { ...(overrideCard || {}), html: freshHtml, visualMatch:undefined })
     setSelectedElId('root')
   }
 
@@ -1912,6 +1931,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
       ...prev,
       cards: prev.cards.map((card, idx) => ({
         ...card,
+        visualMatch:undefined,
         html: synthesizeCardHtml(card, {
           index: idx,
           total: prev.cards.length,
@@ -2477,7 +2497,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
     if (!record && !xhsJob) return
     if (event.target?.closest?.('.ws-cd-hud')) return
     const isHand = canvasTool === 'hand' || spacePressed
-    const onEmptyBg = !event.target?.closest?.('.ws-cd-viewport, .ws-cd-card-head, button, input, select, textarea, a')
+    const onEmptyBg = !event.target?.closest?.('.ws-cd-viewport, .ws-cd-card-head, .ws-cd-card-foot, button, input, select, textarea, a')
     const shouldPan = event.button === 1 || (event.button === 0 && (isHand || onEmptyBg))
     if (!shouldPan) return
 
@@ -2523,6 +2543,10 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
     : [...zoomPresets, roundedZoom].sort((a, b) => a - b)
 
   const selectedStyle = resolveXhsLayoutStyle(designPrompt)?.id || 'auto'
+  const designPromptCount = charCount(designPrompt)
+  const designPromptOver = designPromptCount > DERIVE_LIMITS.xhs.designPrompt
+  const cardPromptCount = charCount(cardPrompt)
+  const cardPromptOver = cardPromptCount > DERIVE_LIMITS.xhs.cardPrompt
   const renderPromptBar = () => (
     <div className="ws-cd-prompt-bar" aria-label="视觉设计想法">
       <span className="ws-cd-prompt-label">版式</span>
@@ -2538,7 +2562,10 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
               aria-checked={active}
               className={`ws-style-card ${active ? 'is-on' : ''}`}
               disabled={busy || archived}
-              onClick={() => setDesignPrompt(chip.value)}
+              onClick={() => {
+                setDesignPrompt(chip.value)
+                setDesignPasteOver(null)
+              }}
             >
               <div className="ws-style-thumb-frame">
                 <StyleTemplateThumbnail id={chip.id} />
@@ -2554,24 +2581,61 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
           )
         })}
       </div>
-      <span className="ws-cd-prompt-label is-section">设计想法（可选）</span>
+      <div className="ws-cd-prompt-head">
+        <span className="ws-cd-prompt-label is-section">设计想法（可选）</span>
+        <span
+          className={`ws-derive-count ${designPromptOver ? 'is-over' : ''}`}
+          aria-live="polite"
+        >
+          {designPromptCount} / {DERIVE_LIMITS.xhs.designPrompt} 字
+        </span>
+      </div>
       <textarea
         aria-label="设计想法（可选）"
-        className="ws-cd-prompt-input"
+        aria-invalid={designPromptOver || undefined}
+        className={`ws-cd-prompt-input ${designPromptOver ? 'is-over' : ''}`}
         rows={3}
-        maxLength={DERIVE_LIMITS.xhs.designPrompt}
         placeholder="比如：深色底，大号数字，少用图标。不写就按文章内容自己定。"
         value={designPrompt}
         disabled={busy || archived}
-        onChange={e => setDesignPrompt(e.target.value)}
+        onChange={e => {
+          const nextValue = e.target.value
+          setDesignPrompt(nextValue)
+          if (charCount(nextValue) <= DERIVE_LIMITS.xhs.designPrompt) {
+            setDesignPasteOver(null)
+          }
+        }}
         onPaste={event => {
           const files = extractClipboardImageFiles(event)
           if (files.length) {
             event.preventDefault()
             void appendRefImages(files, { max: DERIVE_LIMITS.xhs.referenceImages, currentCount: deckRefImages.length, setter: setDeckRefImages, label: '整套设计' })
+            return
+          }
+          const pastedText = event.clipboardData?.getData('text/plain') || ''
+          if (!pastedText) return
+          const check = measureXhsPromptPaste({
+            currentValue: designPrompt,
+            pastedText,
+            selectionStart: event.currentTarget.selectionStart,
+            selectionEnd: event.currentTarget.selectionEnd,
+            limit: DERIVE_LIMITS.xhs.designPrompt,
+          })
+          if (check.exceeded) {
+            setDesignPasteOver({ count: check.count, over: check.over })
+            toast(`粘贴内容超出整套设计提示词 ${check.limit} 字上限（当前 ${check.count} 字，多出 ${check.over} 字），已完整保留未截断，请精简后再生成。`, true)
+          } else {
+            setDesignPasteOver(null)
           }
         }}
       />
+      {designPromptOver ? (
+        <p className="ws-cd-prompt-alert" role="alert">
+          {designPasteOver
+            ? `粘贴内容超出 ${DERIVE_LIMITS.xhs.designPrompt} 字上限（当前 ${designPromptCount} 字，多出 ${designPromptCount - DERIVE_LIMITS.xhs.designPrompt} 字），已完整保留未截断，请精简后再生成。`
+            : `设计想法超出 ${DERIVE_LIMITS.xhs.designPrompt} 字上限（当前 ${designPromptCount} 字，多出 ${designPromptCount - DERIVE_LIMITS.xhs.designPrompt} 字），请精简后再生成。`}
+        </p>
+      ) : null}
       <div className="ws-cd-prompt-row">
         <input
           ref={deckRefInputRef}
@@ -2596,7 +2660,15 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
         </button>
         <span className="ws-cd-vision-hint">{`最多 ${DERIVE_LIMITS.xhs.referenceImages} 张，也可以直接粘贴截图`}</span>
         {designPrompt ? (
-          <button type="button" className="ws-link" disabled={busy} onClick={() => setDesignPrompt('')}>
+          <button
+            type="button"
+            className="ws-link"
+            disabled={busy}
+            onClick={() => {
+              setDesignPrompt('')
+              setDesignPasteOver(null)
+            }}
+          >
             清空
           </button>
         ) : null}
@@ -2987,7 +3059,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
               <button
                 type="button"
                 className="ws-xe-btn is-outline"
-                disabled={busy || archived}
+                disabled={busy || archived || designPromptOver}
                 onClick={() => {
                   setPromptPopoverOpen(false)
                   onGenerate('xhs', undefined, { dirty, record, draft, runId: activeRunId, designPrompt, referenceImages: deckRefImages })
@@ -3182,7 +3254,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
               {record?.stale ? (
                 <div className="ws-banner ws-derive-stale" role="status">
                   <span>母稿已修改，这份小红书笔记可能已过期。</span>
-                  <button type="button" className="ws-btn" disabled={busy || archived} onClick={() => onGenerate('xhs', undefined, { dirty, record, draft, runId: activeRunId, designPrompt, referenceImages: deckRefImages })}>
+                  <button type="button" className="ws-btn" disabled={busy || archived || designPromptOver} onClick={() => onGenerate('xhs', undefined, { dirty, record, draft, runId: activeRunId, designPrompt, referenceImages: deckRefImages })}>
                     按最新母稿生成新版
                   </button>
                 </div>
@@ -3219,6 +3291,8 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
               {warningsMounted && hasAdvice ? (
                 <div ref={warningsPopoverRef} className={`ws-cd-warnings-popover ws-cd-hud-scrollable${warningsClosing ? ' is-closing' : ''}`} role="dialog" aria-label="版面质检">
                   <XhsProofPanel key={activeRunId} report={quality} groups={adviceGroups} cards={cards}
+                    selectReference={index => setStyleSource({ articleId:article.id, run:activeRunId, index })}
+                    align={(pages, reset) => updateDraft(prev => ({ ...prev, cards:applyDeckMatches(prev.cards, pages, reset) }))}
                     smartLayout={tweaks.smartLayout !== false}
                     toggleLayout={cards.some(card => resolveArtboardClassName(card, draft).includes('is-free')) ?
                       () => updateTweaks({ smartLayout: tweaks.smartLayout === false }) : null}
@@ -3283,7 +3357,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                     <button
                       type="button"
                       className="ws-btn is-primary"
-                      disabled={busy || archived}
+                      disabled={busy || archived || designPromptOver}
                       onClick={() => onGenerate('xhs', undefined, { dirty: false, record: null, designPrompt, referenceImages: deckRefImages })}
                     >
                       {pending === 'derive/xhs' ? '正在启动…' : '生成小红书图文'}
@@ -3506,11 +3580,12 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                                   pageCss: card.pageCss || '',
                                 })
 
+                              const isMissing = !card.html && !isCardPending && !(isActiveRun && xhsJob)
                               return (
                                 <div
                                   key={`${run.id}-${index}`}
                                   role="listitem"
-                                  className={`ws-cd-card-unit ${isSelected ? 'is-selected' : ''} ${isCompactHead ? 'is-compact' : ''} ${isCardPending ? 'is-pending' : 'ws-cd-card-ready'}`}
+                                  className={`ws-cd-card-unit ${isSelected ? 'is-selected' : ''} ${isCompactHead ? 'is-compact' : ''} ${isMissing ? 'is-missing' : ''} ${isCardRedesigning ? 'is-redesigning' : ''} ${isCardPending ? 'is-pending' : 'ws-cd-card-ready'}`}
                                   style={{ width: `${scaledW}px` }}
                                 >
                                   <div
@@ -3522,9 +3597,8 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                                     title="双击放大检视，按上下方向键可切换风格对比同页"
                                   >
                                     {isActiveRun && qualityMark(index)}
-                                    {!card.html && !isCardPending && !(isActiveRun && xhsJob) && <span className="ws-xe-missing" title="此页未完成 AI 精绘，正在使用打底模板">精绘未完成</span>}
                                     <span className="ws-cd-card-title" title={`${pageNo} ${card.heading || CARD_KIND_LABELS[card.kind] || card.kind}`}>
-                                      {pageNo} {CARD_KIND_LABELS[card.kind] ?? card.kind}{card.heading ? ` · ${card.heading}` : ''}
+                                      <b className="ws-cd-card-no">{pageNo}</b> {CARD_KIND_LABELS[card.kind] ?? card.kind}{card.heading ? ` · ${card.heading}` : ''}
                                     </span>
                                     <div className="ws-cd-card-actions">
                                       {isActiveRun ? (
@@ -3605,7 +3679,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                                         className="ws-cd-scale-layer"
                                         style={{ transform: `scale(${zoom})` }}
                                       >
-                                        <XhsArtboardShadow
+                                        <XhsArtboardShadow visualMatch={card?.visualMatch}
                                           html={cardHtml}
                                           fallbackHtml={card?.html ? synthesizeCardHtml(card, {
                                             index,
@@ -3650,6 +3724,23 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                                       </div>
                                     </div>
                                   )}
+                                  {isMissing ? (
+                                    <div className="ws-cd-card-foot">
+                                      <span className="ws-xe-missing" title="此页未完成 AI 精绘，正在使用打底模板">
+                                        <i className="ws-xe-missing-dot" aria-hidden="true" />
+                                        <span>精绘未完成</span>
+                                      </span>
+                                      {isActiveRun && !busy && !archived ? (
+                                        <button
+                                          type="button"
+                                          className="ws-xe-missing-action"
+                                          onClick={() => handleRedesignCard(index, '')}
+                                        >
+                                          补绘
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                  ) : null}
                                 </div>
                               )
                             })}
@@ -3697,12 +3788,13 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                         const scaledW = Math.round(1080 * zoom)
                         const scaledH = Math.round(1440 * zoom)
                         const isCompactHead = scaledW < 235
+                        const isMissing = !card.html && !isCardPending && !xhsJob
 
                         return (
                           <div
                             key={index}
                             role="listitem"
-                            className={`ws-cd-card-unit ${isSelected ? 'is-selected' : ''} ${inspectorOpen && panelMode === 'card' && !isSelected && !isCardPending ? 'is-dimmed' : ''} ${isCompactHead ? 'is-compact' : ''} ${isCardPending ? 'is-pending' : 'ws-cd-card-ready'}`}
+                            className={`ws-cd-card-unit ${isSelected ? 'is-selected' : ''} ${inspectorOpen && panelMode === 'card' && !isSelected && !isCardPending ? 'is-dimmed' : ''} ${isCompactHead ? 'is-compact' : ''} ${isMissing ? 'is-missing' : ''} ${isCardRedesigning ? 'is-redesigning' : ''} ${isCardPending ? 'is-pending' : 'ws-cd-card-ready'}`}
                             style={{ width: `${scaledW}px` }}
                           >
                             <div
@@ -3715,7 +3807,6 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                               title="双击放大检视"
                             >
                               {qualityMark(index)}
-                              {!card.html && !xhsJob && <span className="ws-xe-missing" title="此页未完成 AI 精绘，正在使用打底模板">精绘未完成</span>}
                               <span className="ws-cd-card-title" title={`${pageNo} ${card.heading || CARD_KIND_LABELS[card.kind] || card.kind}`}>
                                 <b className="ws-cd-card-no">{pageNo}</b> {card.heading || CARD_KIND_LABELS[card.kind] || card.kind}
                               </span>
@@ -3791,7 +3882,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                                   className="ws-cd-scale-layer"
                                   style={{ transform: `scale(${zoom})` }}
                                 >
-                                  <XhsArtboardShadow
+                                  <XhsArtboardShadow visualMatch={card?.visualMatch}
                                     html={cardHtml}
                                     fallbackHtml={card?.html ? synthesizeCardHtml(card, {
                                       index,
@@ -3836,6 +3927,23 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                                 </div>
                               </div>
                             )}
+                            {isMissing ? (
+                              <div className="ws-cd-card-foot">
+                                <span className="ws-xe-missing" title="此页未完成 AI 精绘，正在使用打底模板">
+                                  <i className="ws-xe-missing-dot" aria-hidden="true" />
+                                  <span>精绘未完成</span>
+                                </span>
+                                {!busy && !archived ? (
+                                  <button
+                                    type="button"
+                                    className="ws-xe-missing-action"
+                                    onClick={() => handleRedesignCard(index, '')}
+                                  >
+                                    补绘
+                                  </button>
+                                ) : null}
+                              </div>
+                            ) : null}
                           </div>
                         )
                       })}
@@ -4523,26 +4631,60 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
           const submitRedesign = () => handleRedesignCard(safeSelected, cardPrompt, cardRefImages)
           const redesignBody = (
             <>
-              <span className="ws-xe-panel-hint">只改这一页，其他页不动</span>
+              <div className="ws-cd-prompt-head">
+                <span className="ws-xe-panel-hint">只改这一页，其他页不动</span>
+                <span
+                  className={`ws-derive-count ${cardPromptOver ? 'is-over' : ''}`}
+                  aria-live="polite"
+                >
+                  {cardPromptCount} / {DERIVE_LIMITS.xhs.cardPrompt} 字
+                </span>
+              </div>
               {selectedCard.html && pageIssues(safeSelected)?.length && !cardPrompt && (
                 <button type="button" className="ws-link" disabled={busy || archived}
-                  onClick={() => setCardPrompt(qualityPrompt(pageIssues(safeSelected)))}>
+                  onClick={() => {
+                    setCardPrompt(qualityPrompt(pageIssues(safeSelected)))
+                    setCardPasteOver(null)
+                  }}>
                   填入质检建议
                 </button>
               )}
               <textarea
                 rows={3}
                 aria-label="这一页想怎么改"
-                maxLength={DERIVE_LIMITS.xhs.designPrompt}
-                placeholder="想怎么改？比如：标题再大一点，换成左右对比"
+                aria-invalid={cardPromptOver || undefined}
+                className={cardPromptOver ? 'is-over' : undefined}
+                placeholder="想怎么改？比如：标题再大一点，换成左右对比（Shift+Enter 换行）"
                 value={cardPrompt}
                 disabled={busy || archived}
-                onChange={e => setCardPrompt(e.target.value)}
+                onChange={e => {
+                  const nextValue = e.target.value
+                  setCardPrompt(nextValue)
+                  if (charCount(nextValue) <= DERIVE_LIMITS.xhs.cardPrompt) {
+                    setCardPasteOver(null)
+                  }
+                }}
                 onPaste={event => {
                   const files = extractClipboardImageFiles(event)
                   if (files.length) {
                     event.preventDefault()
                     void appendRefImages(files, { max: 2, currentCount: cardRefImages.length, setter: setCardRefImages, label: '单页重设计' })
+                    return
+                  }
+                  const pastedText = event.clipboardData?.getData('text/plain') || ''
+                  if (!pastedText) return
+                  const check = measureXhsPromptPaste({
+                    currentValue: cardPrompt,
+                    pastedText,
+                    selectionStart: event.currentTarget.selectionStart,
+                    selectionEnd: event.currentTarget.selectionEnd,
+                    limit: DERIVE_LIMITS.xhs.cardPrompt,
+                  })
+                  if (check.exceeded) {
+                    setCardPasteOver({ count: check.count, over: check.over })
+                    toast(`粘贴内容超出单页重绘提示词 ${check.limit} 字上限（当前 ${check.count} 字，多出 ${check.over} 字），已完整保留未截断，请精简后再重做。`, true)
+                  } else {
+                    setCardPasteOver(null)
                   }
                 }}
                 onKeyDown={e => {
@@ -4552,6 +4694,13 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                   }
                 }}
               />
+              {cardPromptOver ? (
+                <p className="ws-cd-prompt-alert" role="alert">
+                  {cardPasteOver
+                    ? `粘贴内容超出 ${DERIVE_LIMITS.xhs.cardPrompt} 字上限（当前 ${cardPromptCount} 字，多出 ${cardPromptCount - DERIVE_LIMITS.xhs.cardPrompt} 字），已完整保留未截断，请精简后再重做。`
+                    : `单页重绘提示词超出 ${DERIVE_LIMITS.xhs.cardPrompt} 字上限（当前 ${cardPromptCount} 字，多出 ${cardPromptCount - DERIVE_LIMITS.xhs.cardPrompt} 字），请精简后再重做。`}
+                </p>
+              ) : null}
               <input
                 ref={cardRefInputRef}
                 type="file"
@@ -4605,7 +4754,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                 <button
                   type="button"
                   className="ws-xe-btn is-outline"
-                  disabled={busy || archived}
+                  disabled={busy || archived || cardPromptOver}
                   onClick={submitRedesign}
                 >
                   {pending === `derive/xhs/card/${safeSelected}` ? '正在重做…' : '重做这页'}
@@ -5024,7 +5173,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                       style={{ width: frame.width, height: frame.height }}
                     >
                       <div className="ws-cd-scale-layer" style={{ transform: `scale(${frame.zoom})` }}>
-                        <XhsArtboardShadow
+                        <XhsArtboardShadow visualMatch={lightboxCard?.visualMatch}
                           html={ensureCardHtml(lightboxCard, {
                             index: activeLightbox,
                             total: lightboxCards.length,
@@ -5168,6 +5317,13 @@ export function DeriveView({ article, brand }) {
   }
 
   const handleGenerate = async (platform, variant, { dirty = false, record = null, draft = null, runId = '', designPrompt = '', referenceImages = [] } = {}) => {
+    if (platform === 'xhs') {
+      const promptLen = charCount(designPrompt)
+      if (promptLen > DERIVE_LIMITS.xhs.designPrompt) {
+        toast(`整套设计提示词超出 ${DERIVE_LIMITS.xhs.designPrompt} 字上限（当前 ${promptLen} 字，多出 ${promptLen - DERIVE_LIMITS.xhs.designPrompt} 字），未自动截断，请精简后再生成。`, true)
+        return
+      }
+    }
     const check = shouldConfirmDeriveAction({ action: 'generate', platform, dirty, record })
     if (check.confirm) {
       setConfirmState({
