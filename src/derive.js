@@ -169,7 +169,7 @@ function platformContractSection(platform, variant, designPrompt) {
     `- 中间页可选 compare / steps / metrics / grid / list / quote：compare（${xhs.compare.lines[0]}–${xhs.compare.lines[1]} 行，≤ ${xhs.compare.lineChars} 字）、steps（${xhs.steps.lines[0]}–${xhs.steps.lines[1]} 行，≤ ${xhs.steps.lineChars} 字）、metrics（${xhs.metrics.lines[0]}–${xhs.metrics.lines[1]} 行，≤ ${xhs.metrics.lineChars} 字）、grid（${xhs.grid.lines[0]}–${xhs.grid.lines[1]} 行，≤ ${xhs.grid.lineChars} 字）、list（${xhs.list.lines[0]}–${xhs.list.lines[1]} 行，≤ ${xhs.list.lineChars} 字）均需填写 heading；quote（${xhs.quote.lines[0]}–${xhs.quote.lines[1]} 行，≤ ${xhs.quote.lineChars} 字，优先原句）的 heading 可选。`,
     `- 最后 1 页可使用 end（不能放中间，不能空白）：lines ${xhs.end.lines[0]}–${xhs.end.lines[1]} 行，每行 ≤ ${xhs.end.lineChars} 字。`,
     kitId === 'shanshui'
-      ? '- 数字长卷使用原文的标题、正文、数字和提问。短标题适合在逗号处换行。条目可用「短题：说明」，不要自带编号。真实图片只分配到内页 imageUrl，封面和尾页保留山水。'
+      ? '- 数字长卷使用原文的标题、正文、数字和提问。短标题适合在逗号处换行。条目可用「短题：说明」，不要自带编号。真实图片只分配到内页 imageUrl，封面和尾页保留山水。尾页如有原文提问，放在 lines 最后一行并保留问号作为主标题，heading 与 badge 使用同一短题，accent 留空。首行用一句话收束观点，中间只留必要的操作说明，不重复观点。'
       : kitId === 'alpine'
       ? '- 瑞士山岳海报的封面（第 1 页 cover）是纯山岳缆车海报构图，严禁给第 1 页 cover 填入 imageUrl；文章配图（images）只分配给内页（list / steps / compare），不要编造 URL。'
       : '- 若输入携带 images，可挑选最匹配的 url 填入对应卡片的 imageUrl（不要编造 URL）。',

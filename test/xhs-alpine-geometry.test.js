@@ -1,3 +1,4 @@
+import { BALANCE_SCRIPT_SRC as BALANCE_SRC } from '../src/xhs-balance-script.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -22,8 +23,6 @@ const CHROME_CANDIDATES = [
   '/usr/bin/chromium-browser',
 ]
 const CHROME_BIN = CHROME_CANDIDATES.find(p => fs.existsSync(p)) || null
-const BALANCE_SRC = fs.readFileSync(new URL('../client/xhs-card-balance.js', import.meta.url), 'utf8')
-  .replace(/\bexport\s+function\s+balanceXhsArtboard/, 'function balanceXhsArtboard')
 
 test('alpine 受控模板与渲染器几何校验（8 种卡型 × 3 套主题 × 长短内容 + 真实回退恢复）', { skip: !CHROME_BIN }, () => {
   const kinds = ['cover', 'list', 'steps', 'metrics', 'quote', 'grid', 'end', 'compare']

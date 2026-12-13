@@ -39,7 +39,36 @@ function landscape(kind, index) {
   </svg>`
 }
 
-export function shanshuiHtml(card, { index, total, author }, esc, image) {
+function closingSpread(card, lines, art, esc) {
+  const compact = s => (s || '').replace(/[\s，。·、！？?]/g, '')
+  const question = /[？?]$/.test(lines.at(-1)?.trim() || '') ? lines.at(-1) : ''
+  const title = question || card.heading
+  if (!title) return ''
+  const copy = question ? lines.slice(0, -1) : lines.slice()
+  const intro = []
+  if (question && card.heading && compact(card.heading) !== compact(card.badge || '归舟') &&
+      compact(card.heading) !== compact(question)) intro.push(card.heading)
+  const accent = compact(card.accent)
+  const first = compact(copy[0])
+  // Only fold an echoing strapline. Never drop a body line or a numeric detail.
+  const echo = first && (first === accent || (/^把[\u4e00-\u9fff]{8,}$/.test(accent) &&
+    first.startsWith('把') && first.endsWith(accent.slice(-5)) && first.includes(accent.slice(-7, -5)) &&
+    !/[不未无别勿莫非]/.test(accent + first)))
+  if (accent && !echo && ![title, ...intro].some(s => compact(s) === accent)) intro.push(card.accent)
+  if (!intro.length && copy.length) intro.push(copy.shift())
+  const note = line => line.split(/(\b[a-z0-9]+(?:[-_.][a-z0-9]+)+\b)/ig)
+    .map((s, i) => i % 2 ? `<b>${esc(s)}</b>` : esc(s)).join('')
+  const tight = lines.join('').length + intro.join('').length > 135 || copy.length > 3 || title.length > 20
+  const heading = esc(title).replace(/([？?])$/, '<span>$1</span>')
+  return `<main class="cd-main ss-page ss-end ss-finale${tight ? ' ss-short' : ''}">
+    <div class="ss-opening"><h1>${heading}</h1>
+      ${intro.map(s => `<p>${esc(s)}</p>`).join('')}</div>
+    ${art}
+    ${copy.length ? `<div class="ss-postscript">${copy.map(s => `<p>${note(s)}</p>`).join('')}</div>` : ''}
+  </main>`
+}
+
+export function shanshuiHtml(card, { index, total, author, legacyEnd }, esc, image) {
   const kind = Object.hasOwn(plates, card.kind) ? card.kind : 'list'
   const lines = (card.lines || []).filter(Boolean)
   const dense = lines.join('').length > 100 || (image && lines.length >= 3)
@@ -47,6 +76,7 @@ export function shanshuiHtml(card, { index, total, author }, esc, image) {
   const title = esc(card.heading).replace(/([，。！？])(?=.)/, '$1<br>')
   const labels = { cover:'开卷', compare:'两岸', steps:'沿江', metrics:'观澜', grid:'群岛', list:'拾景', quote:'听潮', end:'归舟' }
   const landscapeHtml = landscape(kind, index)
+  const closing = kind === 'end' && !image && !legacyEnd && closingSpread(card, lines, landscapeHtml, esc)
   const rows = lines.map((line, i) => {
     const metric = kind === 'metrics' && /[0-9]+(?:[.,][0-9]+)*(?:\s*(?:→|至|~|–)\s*\d+)?(?:%|％|倍|次|秒|分钟|小时|天|种|页|套|个|万)?/.exec(line)
     const pair = /^([^：｜]{1,10})[：｜](.+)$/.exec(line)
@@ -60,14 +90,14 @@ export function shanshuiHtml(card, { index, total, author }, esc, image) {
   const tags = (card.tags || []).map(tag => '#' + esc(tag.replace(/^#/, ''))).join('　')
   const artFirst = ['cover','steps','list'].includes(kind) && !image
   return `<header class="ss-head"><span>${esc(card.badge || labels[kind])}</span><i></i>${num(index+1)} / ${num(total)}</header>
-  <main class="cd-main ss-page ss-${kind}${dense ? ' ss-dense' : ''}${image ? ' ss-photo' : ''}">
+  ${closing || `<main class="cd-main ss-page ss-${kind}${dense ? ' ss-dense' : ''}${image ? ' ss-photo' : ''}">
     ${title ? `<h1>${title}</h1>` : ''}
     ${card.accent ? `<div class="ss-lead">${esc(card.accent)}</div>` : ''}
     ${artFirst ? landscapeHtml : ''}
     ${image ? `<figure data-xhs-slot="image">${image}</figure>` : ''}
     ${rows ? `<div class="ss-lines">${rows}</div>` : ''}
     ${artFirst ? '' : landscapeHtml}
-  </main>
+  </main>`}
   <footer class="ss-foot"><strong>${esc(card.callout || author)}</strong>${tags ? `<span>${tags}</span>` : ''}</footer>`
 }
 
@@ -106,6 +136,16 @@ export const shanshuiCss = `
 .ss-quote .ss-lines section:only-child { font-size:1.18em; }
 .ss-end .ss-lines { font-size:1.15em; gap:28px; }
 .ss-end .ss-lines b { font:600 1.32em/1.3 monospace; }
+.ss-finale h1 { font-size:94px; line-height:1.2; max-width:9.6em; line-break:strict; }
+.ss-finale h1 span { color:var(--ss-red); }
+.ss-opening p { margin-top:32px; font:500 1.1em/1.55 var(--ss-serif); text-wrap:pretty; }
+.ss-opening p + p { margin-top:8px; }
+.ss-postscript { border-left:4px solid var(--ss-jade); padding-left:32px; line-height:1.6; }
+.ss-postscript p + p { margin-top:8px; }
+.ss-postscript b { font:600 1.06em/1.4 monospace; color:var(--ss-jade); }
+.ss-finale.ss-short { font-size:calc(31px * var(--xhs-scale,1)); gap:16px; }
+.ss-short h1 { font-size:68px; max-width:none; }
+.ss-short .ss-art { width:68%; }
 .ss-page.ss-dense, .ss-page.ss-photo { font-size:calc(31px * var(--xhs-scale,1)); gap:16px; }
 .ss-dense .ss-lines { gap:16px 36px; font-size:1em; }
 .ss-dense .ss-art { width:65%; }

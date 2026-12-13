@@ -1,6 +1,6 @@
 import { shanshuiHtml, shanshuiCss } from '../src/xhs-shanshui.js'
 import { alpineCoverSvg } from '../src/xhs-alpine-cover.js'
-import { resolveXhsStyleKit } from '../src/xhs-style-kits.js'
+import { resolveXhsStyleKit, resolveXhsLayoutStyle } from '../src/xhs-style-kits.js'
 import { alpineCss } from './xhs-alpine-css.js'
 import { notebookCss } from './xhs-notebook-css.js'
 // 小红书 1080×1440 HTML/CSS 视觉画布基础样式与兜底合成引擎。
@@ -2638,8 +2638,13 @@ function synthesizeEndHtml(card, { index, total, author }) {
 }
 
 export function resolveArtboardClassName(card, options) {
-  const kit = resolveXhsStyleKit(options?.designPrompt, options?.artDirection)
-  if (!kit && card?.html && (card.heading || card.lines?.length)) return 'xhs-artboard is-free'
+  const kit = resolveXhsLayoutStyle(options?.designPrompt)
+  if (!kit && card?.html && (card.heading || card.lines?.length)) {
+    const art = ['cover', 'quote'].includes(card.kind) ? ' is-free-art' : ''
+    const light = card.kind === 'end' && options?.artDirection?.endMood === 'light' ? ' is-free-letter' : ''
+    const original = options?.tweaks?.smartLayout === false ? ' is-free-original' : ''
+    return 'xhs-artboard is-free' + art + light + original
+  }
   return kit?.id === 'monocle' ? 'xhs-artboard is-monocle' : 'xhs-artboard'
 }
 
@@ -3149,6 +3154,13 @@ function restoreIllustratedEnd(card, svg, { index = 0, total = 1 }) {
 
 export function ensureCardHtml(card, opts = {}) {
   const custom = sanitizeXhsCardHtml(card?.html)
+  // Upgrade only an untouched native finale. A saved DOM edit always wins.
+  if (card?.kind === 'end' && !card.pageCss && !card.imageUrl &&
+      /class="cd-main ss-page ss-end(?: ss-dense)?"/.test(custom) &&
+      resolveXhsStyleKit(opts.designPrompt, opts.artDirection)?.id === 'shanshui') {
+    const ctx = { index:opts.index ?? 0, total:opts.total ?? 1, author:opts.author ?? '', legacyEnd:true }
+    if (custom === sanitizeXhsCardHtml(shanshuiHtml(card, ctx, escapeHtml, ''))) return synthesizeCardHtml(card, opts)
+  }
   if (custom && card.heading && missingXhsSvgCopy(custom)) {
     const art = custom.match(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi)
     if (card.kind === 'end' && art?.length === 1 && /viewBox="0 0 1080 1440"/.test(art[0])) {

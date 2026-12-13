@@ -5,6 +5,7 @@ import {
   XHS_CARD_KINDS,
   computeDomTopologySignature,
   normalizeCardImageFraming,
+  sanitizeXhsCardHtml,
   normalizeXhs,
 } from '../src/derive-shared.js'
 import { XHS_STYLE_KITS, resolveXhsStyleKit } from '../src/xhs-style-kits.js'
@@ -510,4 +511,26 @@ test('数字长卷八种页型保留原文与截图，标题正文独立于山�
     assert.match(photo, /data-img-fit="contain"/)
   }
   assert.equal(scenes.size, 8)
+})
+
+test('归舟尾页把提问升为标题，以山水分开观点和安装附注，尊重旧稿编辑', async () => {
+  const { shanshuiHtml } = await import('../src/xhs-shanshui.js')
+  const opts = { designPrompt:'青绿山水 · 数字长卷', index:7, total:8, author:'' }
+  const card = {
+    kind:'end', heading:'归舟，留一问', badge:'归舟 · 留一问', accent:'把老页面，慢慢磨成顺手的产品',
+    lines:['把凑合用的小工具，一点点磨成真正顺手的产品', '如果你正好在用 DeepSeek Harness',
+      '添加插件填 dsh-wechat-studio 就能装', '你最想先翻新哪个老页面？'],
+    callout:'折腾愉快～',
+  }
+  const html = synthesizeCardHtml(card, opts)
+  assert.match(html, /<h1>你最想先翻新哪个老页面<span>？<\/span><\/h1>/)
+  assert.doesNotMatch(html, /慢慢磨成/)
+  assert.match(html, /真正顺手的产品[\s\S]*<svg[\s\S]*<\/svg>[\s\S]*DeepSeek Harness[\s\S]*<b>dsh-wechat-studio<\/b>/)
+  const old = sanitizeXhsCardHtml(shanshuiHtml(card, { ...opts, legacyEnd:true }, String, ''))
+  assert.equal(ensureCardHtml({ ...card, html:old }, opts), html)
+  const edited = old.replace('折腾愉快', '手改落款')
+  assert.equal(ensureCardHtml({ ...card, html:edited }, opts), edited)
+  assert.equal(ensureCardHtml({ ...card, pageCss:'p{color:red}', html:old }, opts), old)
+  assert.match(synthesizeCardHtml({ ...card, accent:'把 3 个页面磨成顺手的产品' }, opts), /3 个页面/)
+  assert.match(synthesizeCardHtml({ ...card, lines:['首段', '附注<图>'] }, opts), /<h1>归舟，留一问<\/h1>[\s\S]*附注&lt;图&gt;/)
 })

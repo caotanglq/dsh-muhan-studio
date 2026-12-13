@@ -4531,6 +4531,16 @@ body:has(.ws-xhs-studio) .ws-toast { bottom: 68px; }
 .ws-proof-links span { display: flex; }
 .ws-proof-links i { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--card); }
 .ws-proof-links i + i { margin-left: -3px; }
+.ws-proof-layout > div:first-child { display: flex; align-items: center; gap: 10px; }
+.ws-proof-layout [role="status"] { font-size: 12px; color: var(--ink2); }
+.ws-proof-layout button[role="switch"] {
+  margin-left: auto; border-radius: 20px; padding: 3px; width: 36px; min-height: 21px;
+  justify-content: flex-start; background: var(--ink2); flex: none;
+}
+.ws-proof-layout button[aria-checked="true"] { background: var(--accent); }
+.ws-proof-layout button[role="switch"] i { width: 15px; height: 15px; border-radius: 50%; background: var(--card); }
+.ws-proof-layout button[aria-checked="true"] i { transform: translateX(15px); }
+.ws-proof-layout button:disabled { opacity: .55; cursor: default; }
 .ws-proof-empty { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--ink2); padding-block: 30px; }
 .ws-proof-empty svg { color: var(--ok); }
 .ws-proof-foot { justify-content: space-between; padding-block: 10px; font-size: 11.5px; color: var(--ink2); border-top: 1px solid var(--line); background: var(--panel); }

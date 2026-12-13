@@ -1,4 +1,4 @@
-import { XHS_DESIGN_STYLE_OPTIONS } from '../src/xhs-style-kits.js'
+import { XHS_DESIGN_STYLE_OPTIONS, resolveXhsLayoutStyle } from '../src/xhs-style-kits.js'
 import { XhsProofPanel } from './xhs-proof-panel.jsx'
 import { auditXhsDeck, readXhsPage, qualityPrompt, groupXhsWarnings } from './xhs-quality.js'
 import { balanceXhsArtboard } from './xhs-card-balance.js'
@@ -1041,6 +1041,7 @@ function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, 
       }
       if (finalReport) {
         host.closest('.ws-cd-card-unit')?.toggleAttribute('data-wide-gap', Boolean(finalReport.metrics?.wideGap))
+        rootEl.dataset.layoutChanges = finalReport.metrics?.layoutChanges || ''
         rootEl.dataset.balanceOk = finalReport.ok ? '1' : '0'
         rootEl.dataset.balanceViolations = finalReport.violations.join(',')
         if (!finalReport.ok) {
@@ -1049,9 +1050,18 @@ function XhsArtboardShadow({ html, fallbackHtml = '', decorSvg = '', className, 
       }
     }
     balance()
+    let disposed = false
+    if (document.fonts?.status === 'loading') document.fonts.ready.then(() => {
+      if (!disposed) balance()
+    })
     rootEl.addEventListener('load', balance, true)
+    rootEl.addEventListener('error', balance, true)
     onReadyRef.current?.(rootEl)
-    return () => rootEl.removeEventListener('load', balance, true)
+    return () => {
+      disposed = true
+      rootEl.removeEventListener('load', balance, true)
+      rootEl.removeEventListener('error', balance, true)
+    }
   }, [html, fallbackHtml, decorSvg, className, themeVars, styleText, fallbackStyleText, trackArtboard])
 
   React.useLayoutEffect(() => () => {
@@ -1703,8 +1713,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
   const repairGuard = React.useRef(null)
   React.useEffect(() => () => { repairGuard.current = null }, [article.id, activeRunId])
   const activeVisible = stageMode !== 'compare' || comparedRuns.some(run => run.id === activeRunId)
-  const freeDesign = activeVisible && cards.length > 0 && !XHS_DESIGN_STYLE_OPTIONS.some(option =>
-    option.id !== 'auto' && option.designPrompt === draft.designPrompt?.trim())
+  const freeDesign = activeVisible && cards.length > 0 && !resolveXhsLayoutStyle(draft.designPrompt)
   const quality = usePageQuality(freeDesign && !xhsJob ? draft : null, artboardRefs, stageMode, zoom, palette, comparedRuns)
   const pageIssues = index => quality?.pages.find(p => p.index === index)?.issues
   const qualityMark = index => {
@@ -2513,12 +2522,13 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
     ? zoomPresets
     : [...zoomPresets, roundedZoom].sort((a, b) => a - b)
 
+  const selectedStyle = resolveXhsLayoutStyle(designPrompt)?.id || 'auto'
   const renderPromptBar = () => (
     <div className="ws-cd-prompt-bar" aria-label="视觉设计想法">
       <span className="ws-cd-prompt-label">版式</span>
       <div className="ws-style-gallery" role="radiogroup" aria-label="小红书视觉风格模板">
         {DESIGN_PROMPT_CHIPS.map(chip => {
-          const active = designPrompt.trim() === chip.value
+          const active = selectedStyle === chip.id
           return (
             <button
               key={chip.id}
@@ -3209,6 +3219,10 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
               {warningsMounted && hasAdvice ? (
                 <div ref={warningsPopoverRef} className={`ws-cd-warnings-popover ws-cd-hud-scrollable${warningsClosing ? ' is-closing' : ''}`} role="dialog" aria-label="版面质检">
                   <XhsProofPanel key={activeRunId} report={quality} groups={adviceGroups} cards={cards}
+                    smartLayout={tweaks.smartLayout !== false}
+                    toggleLayout={cards.some(card => resolveArtboardClassName(card, draft).includes('is-free')) ?
+                      () => updateTweaks({ smartLayout: tweaks.smartLayout === false }) : null}
+                    disabled={busy || archived}
                     close={() => { setWarningsOpen(false); warningsTriggerRef.current?.focus() }}
                     inspect={index => { setWarningsOpen(false); openLightbox(index) }}
                     edit={index => {
@@ -3996,6 +4010,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                     value={st.widthMode}
                     onChange={e => mutateSelectedElement({ type: 'size-mode', axis: 'width', mode: e.target.value, value: st.width })}
                   >
+                    <option value="auto">自动</option>
                     <option value="hug">随内容</option>
                     <option value="fill">撑满（100%）</option>
                     <option value="fixed">固定</option>
@@ -4013,6 +4028,7 @@ function XhsPanel({ article, brand, pending, onGenerate, onDelete }) {
                     value={st.heightMode}
                     onChange={e => mutateSelectedElement({ type: 'size-mode', axis: 'height', mode: e.target.value, value: st.height })}
                   >
+                    <option value="auto">自动</option>
                     <option value="hug">随内容</option>
                     <option value="fill">撑满（100%）</option>
                     <option value="fixed">固定</option>

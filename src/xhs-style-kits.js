@@ -302,6 +302,22 @@ export function resolveXhsDesignPromptOption(styleId = '', customDesignPrompt = 
   return { ok: true, style: XHS_DESIGN_STYLE_OPTIONS[0], designPrompt: cleanCustom }
 }
 
+// The picker stores the preset text followed by optional user instructions.
+// AI art direction and incidental keywords are not a template selection.
+export function resolveXhsLayoutStyle(prompt) {
+  const text = String(prompt || '').trim().replace(/\s+/g, ' ')
+  if (!text) return null
+  return XHS_DESIGN_STYLE_OPTIONS.find(option => {
+    if (option.id === 'auto') return false
+    if (text.startsWith(option.designPrompt.replace(/\s+/g, ' '))) return true
+    const names = [option.label, XHS_STYLE_KITS.find(k => k.id === option.id)?.name]
+    if (option.id === 'notebook') names.push('手账备课本风')
+    if (option.id === 'shanshui') names.push('青绿山水')
+    return text.toLowerCase() === option.id || names.some(name => name && text.startsWith(name) &&
+      (!text.slice(name.length) || /^[\s，。,:：·、]/.test(text.slice(name.length))))
+  }) || null
+}
+
 export function resolveXhsStyleKit(designPrompt = '', artDirection = null) {
   const explicitPrompt = String(designPrompt || '').trim()
   if (explicitPrompt) {
@@ -331,15 +347,8 @@ function truncateStyleLabel(text, maxChars = 14) {
 export function resolveXhsRunStyleMeta({ designPrompt = '', artDirection = null } = {}) {
   const cleanPrompt = String(designPrompt || '').trim()
   if (cleanPrompt) {
-    const exactOption = XHS_DESIGN_STYLE_OPTIONS.find(item => item.id !== 'auto' && item.designPrompt === cleanPrompt)
-    if (exactOption) {
-      return { styleId: exactOption.id, styleLabel: exactOption.label }
-    }
-    const directKit = XHS_STYLE_KITS.find(kit => kit.pattern.test(cleanPrompt))
-    if (directKit) {
-      const opt = XHS_DESIGN_STYLE_OPTIONS.find(item => item.id === directKit.id)
-      return { styleId: directKit.id, styleLabel: opt?.label || directKit.name }
-    }
+    const option = resolveXhsLayoutStyle(cleanPrompt)
+    if (option) return { styleId: option.id, styleLabel: option.label }
     return { styleId: 'custom', styleLabel: `自定义 · ${truncateStyleLabel(cleanPrompt, 12)}` }
   }
   const genre = truncateStyleLabel(artDirection?.genre || '', 12)

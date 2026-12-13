@@ -1,3 +1,5 @@
+import { trialFreeLayout, readXhsPage } from './xhs-free-layout.js'
+
 // Measure ink rather than panel backgrounds: a tall, nearly empty grid cell
 // otherwise looks indistinguishable from a full illustration.
 function measure(root, nodes, checkGap = false) {
@@ -402,9 +404,9 @@ export function balanceXhsArtboard(root, sheet) {
   const alpine = Boolean(root.querySelector('.ap-layout'))
   const fullBleed = root.querySelector(':scope > .vn-sleeve, :scope > .nb-paper')
   const directMain = root.querySelector(':scope > .cd-main')
-  const main = directMain || root.querySelector('.cd-main')
-  const mainSelector = main
-    ? (directMain ? '.xhs-artboard > .cd-main' : '.xhs-artboard .cd-main')
+  const main = directMain || root.querySelector(':scope > main') || root.querySelector('.cd-main, main')
+  const mainSelector = () => main
+    ? paths.get(main)
     : '.xhs-artboard > :not(.xhs-ambient-decor)'
   const measureFullBleedOverflow = () => {
     if (!fullBleed) return 0
@@ -417,7 +419,12 @@ export function balanceXhsArtboard(root, sheet) {
     }
     return over
   }
-  const measureOverflow = () => Math.max(mainOverflow(main), root.scrollHeight - 1440, measureFullBleedOverflow())
+  const footer = root.querySelector('.cd-footer,footer,[class*="-foot"]')
+  const measureOverflow = () => {
+    const overlap = main && footer && !main.contains(footer)
+      ? (main.getBoundingClientRect().bottom - footer.getBoundingClientRect().top) / (root.getBoundingClientRect().height / 1440 || 1) : 0
+    return Math.max(mainOverflow(main), root.scrollHeight - 1440, measureFullBleedOverflow(), overlap)
+  }
   const buildFitRule = zoom => {
     if (!main && fullBleed) {
       const bleedClass = fullBleed.classList.contains('vn-sleeve') ? '.vn-sleeve' : '.nb-paper'
@@ -426,7 +433,7 @@ export function balanceXhsArtboard(root, sheet) {
         '.xhs-artboard > ' + bleedClass + ' > :where([class*="-wrap"], [class*="-root"], [class*="-inner"], [class*="-stage"]) {height:auto!important;flex:1!important}'
       )
     }
-    return mainSelector + ' {zoom:' + zoom + '}'
+    return mainSelector() + ' {zoom:' + zoom + '}'
   }
   const elements = [...root.querySelectorAll('*')]
   const paths = new Map([[root, '.xhs-artboard']])
@@ -435,8 +442,13 @@ export function balanceXhsArtboard(root, sheet) {
     paths.set(el, paths.get(el.parentElement) + ' > :nth-child(' + index + ')')
   }
   const journal = root.classList.contains('is-monocle')
-  let flowRules = journal ? journalFlowRules(main, paths) : illustratedFlowRules(root, paths)
-  if (!journal && flowRules) {
+  const free = root.classList.contains('is-free')
+  const smart = free && !root.classList.contains('is-free-original')
+  const illustration = journal || (free && root.querySelector('[data-xhs-manual-font-size],[data-xhs-manual-line-height],[data-xhs-manual-height],[data-xhs-manual-gap]'))
+    ? '' : illustratedFlowRules(root, paths)
+  const trial = smart ? trialFreeLayout(root, sheet, main, paths, measureOverflow, illustration) : null
+  let flowRules = free ? trial?.css || '' : journal ? journalFlowRules(main, paths) : illustration
+  if (!journal && !free && flowRules) {
     sheet.textContent = flowRules
     if (measureOverflow() > 3 || elements.some(el => el.matches('main,figure,p,figcaption') &&
         (el.scrollWidth > el.clientWidth + 3 || el.scrollHeight > el.clientHeight + 3))) {
@@ -483,9 +495,17 @@ export function balanceXhsArtboard(root, sheet) {
     const contrastRules = buildContrastGuardCss(root, elements, paths)
     if (contrastRules) sheet.textContent = (rules ? rules + '\n' : '') + contrastRules
     const report = validateXhsArtboard(root, main)
+    if (free) {
+      const finalPage = readXhsPage(root)
+      report.metrics.layoutChanges = trial?.label || ''
+      report.metrics.wideGap = Boolean(finalPage && !finalPage.intentionalSpace && finalPage.gap >= 320)
+    }
     if (measuredNodes) report.metrics.wideGap = Boolean(measure(root, measuredNodes, true)?.wideGap)
     return report
   }
+
+  // Free pages have already compared their original and alternative layouts.
+  if (free) return applyFinal(fitRules)
 
   // The scroll reserves a landscape between text blocks, not an empty gap.
   if (directMain?.classList.contains('ss-page')) return applyFinal(fitRules)
@@ -515,15 +535,7 @@ export function balanceXhsArtboard(root, sheet) {
   }
   measuredNodes = nodes
   let best = measure(root, nodes)
-  // Try a restrained type correction even if there is no large empty band.
-  const smallBody = root.classList.contains('is-free') && best && best.overflow <= 1
-    ? [...sizes].filter(([el, size]) => size < 22 && el.matches('p,li,dd,blockquote') &&
-        el.textContent.trim().length >= 10 && !el.children.length &&
-        ['static', 'relative'].includes(getComputedStyle(el).position))
-    : []
-  if (!best || (best.score < 16000 && !smallBody.length) || !sizes.size) {
-    return applyFinal(fitRules)
-  }
+  if (!best || best.score < 16000 || !sizes.size) return applyFinal(fitRules)
   const maxOverflow = Math.max(1, best.overflow + 1)
   const baselineClipped = new Set(elements.filter(el => el.clientHeight > 0 &&
     (el.scrollHeight > el.clientHeight + 3 || el.scrollWidth > el.clientWidth + 3) &&
@@ -532,22 +544,8 @@ export function balanceXhsArtboard(root, sheet) {
     (el.scrollHeight > el.clientHeight + 3 || el.scrollWidth > el.clientWidth + 3) &&
     /hidden|clip|auto|scroll/.test(getComputedStyle(el).overflow))
   let accepted = fitRules
-  if (smallBody.length) {
-    const heights = smallBody.map(([el]) => el.offsetHeight)
-    sheet.textContent = fitRules + smallBody.map(([el]) => paths.get(el) + '{font-size:22px!important}').join('\n')
-    const next = measure(root, nodes)
-    if (next && next.overflow <= 1 && measureOverflow() <= 1 && !hasNewClip() &&
-        smallBody.every(([el], i) => el.offsetHeight === heights[i] && el.scrollHeight <= el.clientHeight + 1 &&
-          el.scrollWidth <= el.clientWidth + 1 && parseFloat(getComputedStyle(el).lineHeight) >= 26)) {
-      accepted = sheet.textContent
-      best = next
-      for (const [el] of smallBody) sizes.set(el, 22)
-    }
-    if (best.score < 16000) return applyFinal(accepted)
-  }
-  const sizeBase = accepted
   for (const factor of [1.12, 1.22]) {
-    sheet.textContent = sizeBase + [...sizes].map(([el, size]) =>
+    sheet.textContent = fitRules + [...sizes].map(([el, size]) =>
       paths.get(el) + '{font-size:' + Math.min(38, size * factor) + 'px!important;line-height:1.45!important}'
     ).join('\n')
     const next = measure(root, nodes)

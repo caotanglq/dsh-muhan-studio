@@ -788,6 +788,7 @@ export function normalizeXhsTweaks(rawTweaks) {
       out[key] = rawTweaks[key].trim()
     }
   }
+  if (rawTweaks.smartLayout === false) out.smartLayout = false
   if (typeof rawTweaks.scale === 'number' && Number.isFinite(rawTweaks.scale)) {
     out.scale = Math.min(1.35, Math.max(0.75, Number(rawTweaks.scale.toFixed(2))))
   }

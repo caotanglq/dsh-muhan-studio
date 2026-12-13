@@ -2,118 +2,7 @@
 import { computeDomTopologySignature, missingXhsSvgCopy, numberTokens, stripHtmlToText, xhsFactText } from '../src/derive-shared.js'
 
 const compact = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
-const metaSelector = 'footer,.cd-footer,small,[class*="badge"],[class*="folio"],[class*="page-no"]'
-
-function intersects(a, b) {
-  return b.right > b.left && b.bottom > b.top && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-}
-
-function hasCollision(rects) {
-  const sorted = [...rects].sort((a, b) => a.top - b.top)
-  for (let i = 0; i < sorted.length; i++) {
-    const a = sorted[i]
-    for (let j = i + 1; j < sorted.length && sorted[j].top < a.bottom; j++) {
-      const b = sorted[j]
-      if (a.node === b.node) continue
-      const width = Math.min(a.right, b.right) - Math.max(a.left, b.left)
-      const height = Math.min(a.bottom, b.bottom) - b.top
-      if (width > 10 && height > Math.min(a.bottom - a.top, b.bottom - b.top) * .42) return true
-    }
-  }
-  return false
-}
-
-export function readXhsPage(root) {
-  const board = root.getBoundingClientRect()
-  const scale = board.height / 1440
-  if (!scale || !board.width) return null
-  const rect = r => ({
-    left: (r.left - board.left) / scale, right: (r.right - board.left) / scale,
-    top: (r.top - board.top) / scale, bottom: (r.bottom - board.top) / scale,
-  })
-  const cache = new Map()
-  function bounds(el) {
-    if (el === root) return { left:0, top:0, right:1080, bottom:1440, opacity:1, zoom:1 }
-    if (cache.has(el)) return cache.get(el)
-    const cs = getComputedStyle(el)
-    const box = { ...bounds(el.parentElement) }
-    box.opacity *= Number(cs.opacity)
-    box.zoom *= parseFloat(cs.zoom) || 1
-    if (cs.display === 'none') box.opacity = 0
-    if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
-      const r = rect(el.getBoundingClientRect())
-      if (cs.overflowX !== 'visible') {
-        box.left = Math.max(box.left, r.left)
-        box.right = Math.min(box.right, r.right)
-      }
-      if (cs.overflowY !== 'visible') {
-        box.top = Math.max(box.top, r.top)
-        box.bottom = Math.min(box.bottom, r.bottom)
-      }
-    }
-    cache.set(el, box)
-    return box
-  }
-
-  const text = [], ink = []
-  const range = document.createRange()
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
-  let clipped = false
-  while (walker.nextNode()) {
-    const node = walker.currentNode
-    const el = node.parentElement
-    const copy = node.textContent.trim()
-    if (!copy || el.closest('style,script,[data-xhs-decor],.xhs-ambient-decor')) continue
-    const svg = el.closest('svg')
-    if (svg && !el.closest('text')) continue
-    const cs = getComputedStyle(el)
-    const box = bounds(el)
-    const paint = svg ? cs.fill : cs.webkitTextFillColor || cs.color
-    if (box.opacity < .12 || cs.visibility !== 'visible' || paint === 'none' ||
-        (/^rgba\(.*,[ ]*0\)$/.test(paint) && cs.backgroundClip !== 'text')) continue
-    range.selectNodeContents(node)
-    let visible = false
-    for (const raw of range.getClientRects()) {
-      if (!raw.width || !raw.height) continue
-      const r = rect(raw)
-      if (!intersects(r, box)) { clipped = true; continue }
-      if (r.left < box.left - 5 || r.right > box.right + 5 || r.top < box.top - 6 || r.bottom > box.bottom + 6) clipped = true
-      ink.push({ ...r, node })
-      visible = true
-    }
-    if (visible) text.push({
-      copy, size: parseFloat(cs.fontSize) * box.zoom,
-      meta: Boolean(el.closest(metaSelector)), font: cs.fontFamily, color: cs.color,
-    })
-  }
-  const overlap = hasCollision(ink)
-  let broken = false, distorted = false, artwork = false, pending = false, hasImage = false
-  for (const el of root.querySelectorAll('img,svg')) {
-    if (el.closest('.xhs-ambient-decor, [data-xhs-decor]') || bounds(el).opacity < .12) continue
-    const img = el.localName === 'img'
-    if (getComputedStyle(el).visibility !== 'visible') continue
-    if (img && !el.complete) pending = true
-    if (img && el.complete && !el.naturalWidth) broken = true
-    const r = rect(el.getBoundingClientRect())
-    const w = r.right - r.left, h = r.bottom - r.top
-    if (w < 40 || h < 40 || !intersects(r, bounds(el))) continue
-    if (img) hasImage = true
-    if (img && getComputedStyle(el).objectFit === 'fill' && el.naturalWidth && el.naturalHeight) {
-      const ratio = (w / h) / (el.naturalWidth / el.naturalHeight)
-      if (ratio > 1.3 || ratio < .77) distorted = true
-    }
-    if (w * h > 90000) artwork = true
-    ink.push(r)
-  }
-  let end = 0, gap = 0
-  for (const r of ink.sort((a, b) => a.top - b.top)) {
-    if (end) gap = Math.max(gap, r.top - end)
-    end = Math.max(end, r.bottom)
-  }
-  return { text, gap, end, overlap, clipped, broken, distorted, pending, artwork, hasImage,
-    fallback: root.dataset.fallbackApplied === '1',
-    violations: (root.dataset.balanceViolations || '').split(',').filter(Boolean) }
-}
+export { readXhsPage } from './xhs-free-layout.js'
 
 function dominant(values) {
   const counts = new Map()
@@ -164,7 +53,7 @@ export function auditXhsDeck(cards, pages) {
       if (small.length && (small.length * 2 >= body.length || small.some(t => t.size < 16))) {
         add('正文偏小', '正文最小约 ' + Math.round(Math.min(...small.map(t => t.size))) + 'px，建议放大到 26px 以上。')
       }
-      if (!artPage && !page.pending && (page.gap >= 320 || (page.end > 0 && page.end < 990))) {
+      if (!artPage && !page.intentionalSpace && !page.pending && (page.gap >= 320 || (page.end > 0 && page.end < 990))) {
         add('留白偏多', '检查是否有意留白，可放大正文或拉开段落层次。')
       }
       if (html && !artPage && kind !== 'end' && body.length && !page.fallback) {
@@ -184,7 +73,8 @@ export function auditXhsDeck(cards, pages) {
     }
     if (layout) interiors.find(p => p.layout === layout).issues.push({ label:'多页结构相似', advice:'如果内容适合，可将本页改用对比、流程或图解。' })
   }
-  return { pending, pages: results.filter(p => p.issues.length) }
+  const improved = pages.flatMap((page, index) => page?.changes ? [{ index, changes: page.changes }] : [])
+  return { pending, improved, pages: results.filter(p => p.issues.length) }
 }
 
 export function qualityPrompt(issues) {

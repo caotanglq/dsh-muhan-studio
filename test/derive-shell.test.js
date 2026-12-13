@@ -181,7 +181,7 @@ test('版式在前、设计想法在后，且为多行输入', async () => {
 
 test('版式与设计想法的联动保留', async () => {
   const { bar } = await xhsSlices()
-  assert.ok(bar.includes('designPrompt.trim() === chip.value'))
+  assert.ok(bar.includes('selectedStyle === chip.id'))
   assert.ok(bar.includes('setDesignPrompt(chip.value)'))
 })
 

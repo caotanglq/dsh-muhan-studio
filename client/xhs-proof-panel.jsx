@@ -60,7 +60,31 @@ function GenerationNotes({ groups, edit }) {
   ))
 }
 
-export function XhsProofPanel({ report, groups, cards, inspect, edit, close }) {
+function LayoutReview({ report, smartLayout, toggleLayout, disabled, inspect }) {
+  const improved = report.improved || []
+  return (
+    <section className="ws-proof-layout">
+      <div>
+        <strong>智能排版</strong>
+        <span role="status">{!smartLayout ? '保留原排版' : report.pending ? '正在试排…'
+          : improved.length ? `已优化 ${improved.length} 页` : '沿用原排版'}</span>
+        <button type="button" role="switch" aria-checked={smartLayout} aria-label="整套智能排版"
+          disabled={disabled} onClick={toggleLayout}><i /></button>
+      </div>
+      {smartLayout && improved.length > 0 && (
+        <div className="ws-proof-links">
+          {improved.map(({ index, changes }) => (
+            <button type="button" key={index} onClick={() => inspect(index)}>
+              第 {index + 1} 页 · {changes}
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+export function XhsProofPanel({ report, groups, cards, inspect, edit, close, smartLayout, toggleLayout, disabled }) {
   const [history, setHistory] = React.useState(false)
   const showNotes = !report || (history && groups.length > 0)
   return (
@@ -80,12 +104,14 @@ export function XhsProofPanel({ report, groups, cards, inspect, edit, close }) {
         </button>}
       </div>
       <div className="ws-proof-body" key={showNotes ? 'notes' : 'current'} tabIndex={0} aria-label={showNotes ? '生成建议' : '当前排版'}>
+        {!showNotes && toggleLayout && <LayoutReview report={report} smartLayout={smartLayout}
+          toggleLayout={toggleLayout} disabled={disabled} inspect={inspect} />}
         {showNotes ? <GenerationNotes groups={groups} edit={edit} />
           : <LocalPages report={report} cards={cards} inspect={inspect} edit={edit} />}
       </div>
       <footer className="ws-proof-foot">
         {showNotes ? '生成时的记录，仅供参考' : '本地检查 · 编辑后自动复检'}
-        <span>不影响导出</span>
+        <span>{!showNotes && toggleLayout ? '按当前排版导出' : '不影响导出'}</span>
       </footer>
     </>
   )

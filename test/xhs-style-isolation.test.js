@@ -1,3 +1,4 @@
+import { BALANCE_SCRIPT_SRC as BALANCE_SRC } from '../src/xhs-balance-script.js'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -29,8 +30,6 @@ const CHROME_CANDIDATES = [
   '/usr/bin/chromium-browser',
 ]
 const CHROME_BIN = CHROME_CANDIDATES.find(p => fs.existsSync(p)) || null
-const BALANCE_SRC = fs.readFileSync(new URL('../client/xhs-card-balance.js', import.meta.url), 'utf8')
-  .replace(/\bexport\s+function\s+balanceXhsArtboard/, 'function balanceXhsArtboard')
 
 test('Part 1 隔离：对比度守卫不涂黑大号水印与深色渐变白字，且不给纵向主区强加水平居中', { skip: !CHROME_BIN }, () => {
   const vars = themeVarsToCssText(resolveXhsThemeVars({ deckStyle: 'editorial', tweaks: { preset: 'editorial' } }))

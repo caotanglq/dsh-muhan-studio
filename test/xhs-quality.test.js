@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { BALANCE_SCRIPT_SRC as source } from '../src/xhs-balance-script.js'
 import { auditXhsDeck, groupXhsWarnings, qualityPrompt, readXhsPage } from '../client/xhs-quality.js'
 import { resolveArtboardClassName } from '../client/xhs-card-html.js'
 
@@ -62,7 +62,6 @@ test('实际字框按缩放还原，双栏不误报，隐藏文字和完全裁�
     createTreeWalker:() => { let index = 0; return { nextNode() { this.currentNode = nodes[index++]; return this.currentNode } } },
     createRange:() => ({ selectNodeContents(n) { this.node = n }, getClientRects() { return [this.node.rect] } }),
   }
-  const source = readFileSync(new URL('../client/xhs-card-balance.js',import.meta.url),'utf8').replace('export function balanceXhsArtboard','function balanceXhsArtboard')
   const visible = new Function('document','NodeFilter','getComputedStyle',source+'\nreturn hasPaintedCopy')(doc, { SHOW_TEXT:4 }, n => n.style)
   for (const [name,value] of Object.entries({ document:doc, NodeFilter:{ SHOW_TEXT:4 }, getComputedStyle:n => n.style })) {
     const old = Object.getOwnPropertyDescriptor(globalThis, name)
