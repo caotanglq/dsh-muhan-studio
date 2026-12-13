@@ -12,7 +12,7 @@ function Specimen({ skin, title, mini = false }) {
   const Art = mastheadArt[skin]
   return (
     <span className={mini ? 'ws-look-mini' : 'ws-look-stage'} data-look={skin} aria-hidden="true">
-      <Art title={title} />
+      <Art title={title} mini={mini} />
       {!mini && <strong>{title}</strong>}
     </span>
   )

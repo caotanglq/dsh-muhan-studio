@@ -24561,20 +24561,17 @@ body[data-ds-dark-theme] .ws-root:is([data-ui-skin="landscape"], [data-ui-skin="
 .ws-look-mini .ws-print-plate { width: 74px; max-width: 100%; }
 .ws-look-mini .ws-print-folio { display: none; }
 
-/* 简约 · 折纸标记与渐隐点阵。纹理止于标题附近，输入框不叠纹理。 */
+/* 简约 · 让曲线在浅色底上保持清晰。 */
 .ws-root[data-ui-skin="classic"] :is(.ws-ed-masthead, .ws-lib-mast-row),
 .ws-look [data-look="classic"] {
-  background:
-    linear-gradient(90deg, transparent, var(--card) 42%),
-    radial-gradient(circle, color-mix(in srgb, var(--accent) 16%, transparent) .7px, transparent 1px) 0 0 / 9px 9px,
-    color-mix(in srgb, var(--accent) 6%, var(--card));
+  background: linear-gradient(110deg, color-mix(in srgb, var(--accent) 6%, var(--card)), var(--card) 46%);
   box-shadow: inset 0 0 0 1px var(--hair);
 }
 .ws-root[data-ui-skin="classic"] :is(.ws-ed-masthead, .ws-lib-mast-row) {
   padding: 14px clamp(14px, 2cqw, 24px); border: 0; border-radius: 12px;
 }
-.ws-fold-mark {
-  display: block; grid-column: 1; grid-row: 1 / span 2; width: clamp(42px, 5cqw, 58px);
+.ws-contour-mark {
+  display: block; grid-column: 1; grid-row: 1 / span 2; width: clamp(72px, 8.5cqw, 104px);
   height: auto; pointer-events: none; color: var(--accent);
 }
 .ws-root[data-ui-skin="classic"] :is(.ws-ed-masthead, .ws-lib-mast) h1,
@@ -24582,9 +24579,9 @@ body[data-ds-dark-theme] .ws-root:is([data-ui-skin="landscape"], [data-ui-skin="
   grid-column: 2; font: 650 clamp(22px, 2.3cqw, 28px)/1.2 var(--studio-sans); letter-spacing: .01em;
 }
 .ws-root[data-ui-skin="classic"] :is(.ws-ed-meta, .ws-lib-date) { color: var(--ink2); }
-.ws-look-stage .ws-fold-mark { width: 56px; grid-row: 1; }
+.ws-look-stage .ws-contour-mark { width: clamp(86px, 24cqw, 120px); grid-row: 1; }
 .ws-look-mini[data-look="classic"] { align-items: center; }
-.ws-look-mini .ws-fold-mark { width: 34px; }
+.ws-look-mini .ws-contour-mark { width: 62px; max-width: 100%; }
 
 @container (max-width: 720px) {
   .ws-root:is([data-ui-skin="editorial"], [data-ui-skin="classic"]) :is(.ws-ed-actions, .ws-lib-tools, .ws-prep-tools, .ws-home-tools) { width: 100%; }
