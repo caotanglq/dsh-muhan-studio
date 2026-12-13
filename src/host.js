@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
 import { defaultSelection, listModels, modelInfo, modelOverride, modelSlotOverrides, modelStatus, modelVisionSupport, setModelOverride, setModelSlotOverrides, skillSources } from './ai.js'
 import { BANNER_CHOICES, BANNER_STYLES, DEFAULT_BANNER } from './banner.js'
-import { blockKind, cleanImportedMarkdown, clearSchedule, correctPublishedAt, createArticle, fixPlan, HOOK_IDS, isCheckable, listMeta, markPublished, newId, revisionChanges, setSchedule, snapshot, splitMarkdown, toMarkdown, touch, undo, unpublish } from './article.js'
+import { blockKind, cleanImportedMarkdown, clearSchedule, correctPublishedAt, createArticle, fixPlan, HOOK_IDS, isCheckable, layoutFingerprint, listMeta, markPublished, newId, revisionChanges, setSchedule, snapshot, splitMarkdown, toMarkdown, touch, undo, unpublish } from './article.js'
 import { MAX_LOCAL_IMAGE } from './cloudinary.js'
 import { imageHost, transferFeishuImages, uploadInlineImage, uploadLocalImage } from './image-host.js'
 import { feishuImageUrls, replaceFeishuImages } from './markdown-images.js'
@@ -1395,7 +1395,7 @@ async function snapshotState(ctx, store, pipeline, prepStore, { selection = null
     cloudinaryReady: Boolean(imageHost(settings)),
     hasPersonalStyle: styleState.active,
     personalStyleScopes: styleState.scopes,
-    articles: state.articles.map(article => listMeta(article, { bannerReady: bannerView(article).ready })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    articles: state.articles.map(listMeta).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     current: view(current, pipeline, store, inlineCatalog.styles.map(withInlineStylePreviewUrl), inlineCatalog.warnings, settings, prepStore ? prepState : PREP_EMPTY, state.articles, ownerId),
     prepPlaceholders: buildPrepPlaceholders(prepState),
     model: info ? info.model : null, modelPinned: Boolean(modelOverride()), modelSlots: modelSlotOverrides(), modelOk: modelStatus.ok, modelError: modelStatus.error, modelSupportsImages,
@@ -1923,10 +1923,11 @@ export async function route(deps, req, res) {
         imageFrame: normalizeImageFrame(article.imageFrame, 'window'),
         layoutPreferences: article.layoutPreferences ?? null,
       }
+      const fingerprint = layoutFingerprint(article)
       const { html, report } = await renderLayout(toMarkdown(article), {
         ...resolveLayoutPreferences(settings, article), banner, followCard: studioOptions.followCard, endMark: studioOptions.endMark, imageFrame: studioOptions.imageFrame, brand: settings.brand, studioOptions,
       })
-      return json(res, 200, { html, report })
+      return json(res, 200, { html, report, fingerprint })
     }
     return json(res, 404, { error: '没有这个接口' })
   }
@@ -2846,6 +2847,22 @@ export async function route(deps, req, res) {
         touch(article)
       })
       return ok()
+    case 'layout/previewed': {
+      // 旧 iframe 的就绪事件可能晚于正文保存。只接受渲染时对应的版本，不改变稿件排序。
+      const current = mustFind(await store.read(), body.id, selection)
+      const { fingerprint } = body
+      if (!fingerprint || fingerprint !== layoutFingerprint(current)) return json(res, 200, { accepted: false })
+      if (current.previewedLayout === fingerprint) return json(res, 200, { accepted: true })
+      // 获得写锁后重新核对，防止读取与落盘之间发生改稿。
+      let accepted = false
+      await store.update(state => {
+        const article = mustFind(state, current.id)
+        if (fingerprint !== layoutFingerprint(article)) return
+        article.previewedLayout = fingerprint
+        accepted = true
+      })
+      return json(res, 200, { accepted })
+    }
     case 'layout/preferences': {
       if (!STYLES.includes(body.style) || !(THEMES.includes(body.theme) || body.theme === 'custom')) {
         return json(res, 400, { error: '请选择有效的正文风格和配色。' })

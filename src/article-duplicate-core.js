@@ -12,6 +12,7 @@ const RESET_FIELDS = [
   'scheduledFor',
   'publishedAt',
   'publishMarkedAt',
+  'previewedLayout',
   'imageImport',
   'notice',
   'inlineMessage',

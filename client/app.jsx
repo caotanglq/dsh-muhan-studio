@@ -13,7 +13,7 @@ import { COVER_STYLES, CUSTOM_COVER_STYLE_LIMITS, resolveCoverStyleName } from '
 import React from 'react'
 import { cardMarkdown, emphasisFormats, formatSelection, insertFormats } from './editor-format.js'
 import { ColophonSlipModal } from './colophon-slip.jsx'
-import { act, checkCloudBannerOnStartup, confirmAction, copyDetectionText, copyMarkdown, copyText, countCurrentParagraphDrafts, deleteArticle, deleteCustomCoverStyle, dismissCloudBanner, dispatchAntigravityCollab, getState, loadCoverStyles, loadLayout, loadRevisions, loadSettings, loadVersion, openColophonSlip, openCustomCoverStyleWizard, openStyleWizard, previewMarkdownReimport, refresh, reimportMarkdown, rememberArticleView, replaceArticleText, retryAssetCleanup, runCloudBannerAction, setQuickCaptureOpen, setState, startCollabWatch, stopCollabWatch, toast, uploadImage, uploadReport, useAllTimeReads, useStudio } from './state.js'
+import { act, checkCloudBannerOnStartup, confirmAction, copyDetectionText, copyMarkdown, copyText, countCurrentParagraphDrafts, deleteArticle, deleteCustomCoverStyle, dismissCloudBanner, dispatchAntigravityCollab, getState, loadCoverStyles, loadLayout, loadRevisions, loadSettings, loadVersion, openColophonSlip, openCustomCoverStyleWizard, openStyleWizard, previewMarkdownReimport, refresh, reimportMarkdown, rememberArticleView, rememberLayoutPreview, replaceArticleText, retryAssetCleanup, runCloudBannerAction, setQuickCaptureOpen, setState, startCollabWatch, stopCollabWatch, toast, uploadImage, uploadReport, useAllTimeReads, useStudio } from './state.js'
 import { describeCloudBanner } from './cloud-sync-model.js'
 import { DshModelDialog } from './model-dialog.jsx'
 import { SettingsDialog } from './settings-dialog.jsx'
@@ -30,7 +30,7 @@ import { hasUnsavedDeriveDrafts } from './derive-draft-model.js'
 import { DeriveView } from './derive.jsx'
 import { buildDraftHome, canDeleteDraft, HOME_TABS, readMinutes, resolveHeroPlan, shelfSections, shelfStep } from './draft-home-model.js'
 import { FeedCardPreview } from './feed-preview.jsx'
-import { LayoutPanel, runSectionSubtitles } from './layout-panel.jsx'
+import { ArtTooltip, LayoutPanel, runSectionSubtitles, useArtTooltip } from './layout-panel.jsx'
 import { InsightsView } from './insights.jsx'
 import { InlineDiagramDialog, InlineDiagramPane } from './inline-diagrams.jsx'
 import { MoreMenu, useKeepInView } from './style-row.jsx'
@@ -2376,11 +2376,18 @@ function LayoutView({ article, brand, mp }) {
   const showFrame = Boolean(layout?.html) && !layout.loading && !layout.error
   // Chrome 的 CSP 转换把 window.studioLayout= 挪进了外置 layout-preview.js，不能据此判旧版
   const legacy = showFrame && getHostKind() !== 'chrome' && !layout.html.includes('window.studioLayout=')
+  const [renderedLayout, setRenderedLayout] = React.useState(null)
+  React.useEffect(() => {
+    if (showFrame && previewMode === 'article' && renderedLayout === layout) {
+      void rememberLayoutPreview(article.id, layout)
+    }
+  }, [showFrame, previewMode, renderedLayout, layout, article.id])
   const readInfo = () => {
     try {
       const bridge = frame.current?.contentWindow?.studioLayout
       if (!bridge) return
       setInfo(bridge.info())
+      setRenderedLayout(layout)
       setReady(true)
     } catch {
       // The frame is replaced when a new preview arrives.
@@ -3853,7 +3860,7 @@ function QualityPane({ article, ready, reviewTarget, onReviewJump, unsavedCount 
 
 const SIDE_TABS = [['article', '文章'], ['images', '配图'], ['quality', '质检']]
 
-function SidePane({ article, tab, onTab, tabId, steps, onStep, flagged, retest, ready, reviewTarget, onReviewJump, cloudinaryReady, unsavedCount }) {
+function SidePane({ article, tab, onTab, tabId, plan, onStep, flagged, retest, ready, reviewTarget, onReviewJump, cloudinaryReady, unsavedCount }) {
   const pendingCount = flagged + retest + (article.preflight?.counts?.blocking ?? 0)
   return <aside className="ws-side" aria-label="稿面工具">
     <div className="ws-side-tabs">
@@ -3873,7 +3880,7 @@ function SidePane({ article, tab, onTab, tabId, steps, onStep, flagged, retest, 
         </button>)}
       </SlidingTabs>
     </div>
-    <ReadinessSeals steps={steps} size="sm" onSelect={onStep} />
+    <ReadinessSeals plan={plan} size="sm" onSelect={onStep} />
     {SIDE_TABS.map(([id]) => <div key={id} role="tabpanel" id={tabId + '-panel-' + id}
       aria-labelledby={tabId + '-' + id} className={`ws-side-content ${id === 'images' ? 'ws-images-panel' : ''}`} hidden={tab !== id} tabIndex={0}>
       {id === 'article' ? <ArticleInfoPane article={article} cloudinaryReady={cloudinaryReady} unsavedCount={unsavedCount} /> : id === 'images' ? <>
@@ -5065,7 +5072,7 @@ function PaperModule({ data }) {
             : view === 'derive' ? <DeriveView article={article} brand={data.brand} />
               : <Paper article={article} chars={draft?.chars} reviewTarget={reviewTarget} reviewPulse={reviewPulse} searchMatchedIds={searchMatchedIds} />}
         </main>
-        {view === 'paper' ? <SidePane key={article.id} article={article} tab={sideTab} onTab={selectSideTab} tabId={sideTabId} steps={resolveHeroPlan(draft).steps} onStep={selectStep} flagged={flagged} retest={retest} ready={data.zhuqueReady} reviewTarget={reviewTarget} onReviewJump={jumpToReview} cloudinaryReady={data.cloudinaryReady} unsavedCount={unsavedParagraphCount(article)} /> : null}
+        {view === 'paper' ? <SidePane key={article.id} article={article} tab={sideTab} onTab={selectSideTab} tabId={sideTabId} plan={resolveHeroPlan(draft)} onStep={selectStep} flagged={flagged} retest={retest} ready={data.zhuqueReady} reviewTarget={reviewTarget} onReviewJump={jumpToReview} cloudinaryReady={data.cloudinaryReady} unsavedCount={unsavedParagraphCount(article)} /> : null}
       </div>
     </>
   )
@@ -5130,20 +5137,31 @@ function ShelfCover({ draft }) {
   )
 }
 
-function ShelfStep({ draft, open, busy }) {
-  const { label, hint, target, done, steps } = shelfStep(draft)
-  const readiness = { done, total: steps.length, items: steps.map(step => ({ ...step, done: step.state === 'done' })) }
+function ShelfStep({ draft, open, busy, tooltip }) {
+  const { label, hint, target, doneCount, totalCount, steps, quality, banner } = shelfStep(draft)
+  const readiness = { done: doneCount, total: totalCount, items: steps.map(step => ({ ...step, done: step.state === 'done' })) }
+  const title = cleanDisplayTitle(draft.title)
+  const progress = `成稿进度 ${doneCount}/${totalCount}`
   return (
-    <button type="button" className={`ws-shelf-step${draft.review ? ' is-flagged' : ''}`}
-      disabled={busy} onClick={() => open(draft, target)}
-      aria-label={`${label}，已完成 ${done}/5，${hint}：${cleanDisplayTitle(draft.title)}`}
-      title={`${hint} · 已完成 ${done}/5`}>
-      <ReadinessRing readiness={readiness} size={17} />{label}
-    </button>
+    <span className="ws-shelf-progress">
+      <button type="button" className="ws-shelf-step" disabled={busy} onClick={() => open(draft, target)}
+        aria-label={`${label}，${progress}：${title}`}
+        {...tooltip.bind({ id: `progress-${draft.id}`, kind: 'progress', title: progress, desc: `${hint} · ${banner.hint}` })}>
+        <ReadinessRing readiness={readiness} size={17} />{label}
+      </button>
+      <span className="ws-shelf-divider" aria-hidden="true" />
+      <button type="button" className="ws-shelf-quality" data-status={quality.state}
+        disabled={busy} onClick={() => open(draft, quality.target)}
+        aria-label={`${quality.hint}：${title}`}
+        {...tooltip.bind({ id: `quality-${draft.id}`, kind: 'quality', title: quality.title, desc: quality.desc })}>
+        <Icon name="scan" size={15} />
+      </button>
+    </span>
   )
 }
 
 function DraftHome({ data }) {
+  const tooltip = useArtTooltip()
   const [query, setQuery] = React.useState('')
   const [tab, setTab] = React.useState('active')
   const [compact, setCompact] = React.useState(() => {
@@ -5278,7 +5296,7 @@ function DraftHome({ data }) {
     )
   }
   const activeRow = ({ draft }, toggle) => row(draft,
-    <ShelfStep draft={draft} open={open} busy={Boolean(pending)} />,
+    <ShelfStep draft={draft} tooltip={tooltip} open={open} busy={Boolean(pending)} />,
     formatShortDate(draft.scheduledFor || draft.updatedAt), { toggle, scheduled: Boolean(draft.scheduledFor) })
   const hero = featured ? resolveHeroPlan(featured) : null
   const coverTarget = { view: 'paper', sideTab: 'images' }
@@ -5314,7 +5332,7 @@ function DraftHome({ data }) {
                 <span>约 {readMinutes(featured.chars)} 分钟读完</span>
                 <span>上次停在{featured.lastView === 'layout' ? '排版预览' : '稿面'}</span>
               </div>
-              <ReadinessSeals steps={hero.steps} disabled={Boolean(pending)} onSelect={step => open(featured, step.target)} />
+              <ReadinessSeals plan={hero} disabled={Boolean(pending)} onSelect={step => open(featured, step.target)} />
               <div className="ws-home-continue-actions">
                 <button type="button" className="ws-btn is-primary" disabled={Boolean(pending)}
                   onClick={() => open(featured, hero.primary.target)}>{hero.primary.label}</button>
@@ -5457,6 +5475,7 @@ function DraftHome({ data }) {
           </div>
         </div>
       ) : null}
+      <ArtTooltip id={tooltip.id} active={tooltip.active} resolve={tooltip.resolve} />
     </main>
   )
 }

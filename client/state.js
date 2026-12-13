@@ -1104,6 +1104,19 @@ export async function downloadBlob(blob, filename) {
   return { method: 'browser', filename }
 }
 
+// 不占用全局 pending，避免打断切换风格、生成横幅等操作。
+export async function rememberLayoutPreview(id, layout) {
+  if (!layout?.fingerprint || snap.layout !== layout || snap.data?.current?.id !== id) return
+  const draft = snap.data.articles.find(item => item.id === id)
+  if (draft?.readiness?.items.some(item => item.id === 'layout' && item.done)) return
+  try {
+    await postJson('layout/previewed', { id, fingerprint: layout.fingerprint })
+    await refresh()
+  } catch {
+    toast('排版进度未保存，请重新打开预览重试', true)
+  }
+}
+
 export async function loadLayout() {
   const id = snap.data?.current?.id
   if (!id) return
@@ -1112,7 +1125,7 @@ export async function loadLayout() {
   setState({ layout: loading })
   try {
     const result = await request(`layout?id=${encodeURIComponent(id)}`)
-    if (snap.layout === loading) setState({ layout: { html: result.html, report: result.report, key } })
+    if (snap.layout === loading) setState({ layout: { html: result.html, report: result.report, fingerprint: result.fingerprint, key } })
   } catch (err) {
     if (snap.layout === loading) setState({ layout: { error: err.message, key } })
   }
