@@ -113,7 +113,7 @@ function parseListObjectsXml(xml, cleanPrefix) {
     if (!rawKey || !rawKey.startsWith(prefixWithSlash)) continue
     const key = rawKey.slice(prefixWithSlash.length)
     if (!key) continue
-    const etag = extractXmlTag(content, 'ETag')?.trim()
+    const etag = normalizeStrongEtag(extractXmlTag(content, 'ETag'))
     const updatedAt = extractXmlTag(content, 'LastModified')?.trim()
     const sizeText = extractXmlTag(content, 'Size')?.trim()
     const size = sizeText !== undefined ? Number(sizeText) : 0
@@ -138,9 +138,27 @@ function parseXmlErrorDetail(text) {
   return code || message || ''
 }
 
+function normalizeStrongEtag(raw) {
+  if (raw === undefined || raw === null) return undefined
+  const str = String(raw)
+  if (/[\r\n]/.test(str)) return str
+  const trimmed = str.trim()
+  if (!trimmed) return undefined
+  // Cloudflare edge gzip-compresses JSON GET responses and downgrades the object's
+  // strong S3 ETag `"<md5>"` to a weak ETag `W/"<md5>"`. R2 PutObject `If-Match`
+  // enforces RFC 9110 strong comparison and always rejects weak `W/` tags with HTTP 412.
+  return trimmed.replace(/^W\//i, '')
+}
+
 function applyConditionHeaders(headers, opts) {
-  if (opts?.ifMatch !== undefined && opts.ifMatch !== null) headers['if-match'] = String(opts.ifMatch)
-  if (opts?.ifNoneMatch !== undefined && opts.ifNoneMatch !== null) headers['if-none-match'] = String(opts.ifNoneMatch)
+  if (opts?.ifMatch !== undefined && opts.ifMatch !== null) {
+    const val = normalizeStrongEtag(opts.ifMatch)
+    headers['if-match'] = val ?? String(opts.ifMatch)
+  }
+  if (opts?.ifNoneMatch !== undefined && opts.ifNoneMatch !== null) {
+    const val = normalizeStrongEtag(opts.ifNoneMatch)
+    headers['if-none-match'] = val ?? String(opts.ifNoneMatch)
+  }
   return headers
 }
 
@@ -423,7 +441,7 @@ export function createR2Backend(config, fetchImpl = fetch) {
       }
       if (!res.ok) await throwHttpError(res)
       const bytes = await readBodyBytes(res)
-      const etag = res.headers.get('etag') ?? undefined
+      const etag = normalizeStrongEtag(res.headers.get('etag'))
       const metadata = extractResponseMetadata(res.headers)
       return { bytes, etag, metadata }
     },
@@ -440,7 +458,7 @@ export function createR2Backend(config, fetchImpl = fetch) {
       const res = await sendRequest({ method: 'PUT', objectKey, headers, body, timeoutMs })
       if (!res.ok) await throwHttpError(res)
       await res.body?.cancel().catch(() => {})
-      return { etag: res.headers.get('etag') ?? undefined }
+      return { etag: normalizeStrongEtag(res.headers.get('etag')) }
     },
 
     async putMultipart(key, bytes, opts = {}) {
@@ -504,7 +522,7 @@ export function createR2Backend(config, fetchImpl = fetch) {
                 timeoutMs: partTimeoutMs,
               })
               if (!partRes.ok) await throwHttpError(partRes)
-              partEtag = partRes.headers.get('etag')
+              partEtag = normalizeStrongEtag(partRes.headers.get('etag'))
               await partRes.body?.cancel().catch(() => {})
               if (!partEtag) {
                 throw new CloudError(CLOUD_ERROR_CODES.CLOUD_NETWORK_ERROR, `R2 分片 ${partNumber} 未返回 ETag。`, 502)
@@ -540,7 +558,7 @@ export function createR2Backend(config, fetchImpl = fetch) {
           const detail = parseXmlErrorDetail(resultXml)
           throw new CloudError(CLOUD_ERROR_CODES.CLOUD_NETWORK_ERROR, `R2 完成分片上传失败${detail ? `：${detail}` : ''}`, 502)
         }
-        const etag = extractXmlTag(resultXml, 'ETag')?.trim() || completeRes.headers.get('etag') || undefined
+        const etag = normalizeStrongEtag(extractXmlTag(resultXml, 'ETag') || completeRes.headers.get('etag'))
         return { etag }
       } catch (err) {
         await abortMultipartUpload(objectKey, uploadId).catch(() => {})

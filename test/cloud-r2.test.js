@@ -487,6 +487,43 @@ test('R2 put uses 120s upload timeout and putMultipart retries transient part fa
   assert.equal(authAborted, true)
 })
 
+test('R2 normalizes weak W/ ETags from gzip edge GET responses so conditional If-Match PUT succeeds', async () => {
+  const seenIfMatch = []
+  const fakeFetch = async (_url, init) => {
+    if (init.method === 'GET') {
+      return new Response('{"revision":1}', {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          etag: 'W/"df69df45cd444731b369d892aa35c4f0"',
+        },
+      })
+    }
+    if (init.method === 'PUT') {
+      seenIfMatch.push(init.headers['if-match'])
+      if (init.headers['if-match']?.startsWith('W/')) {
+        return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 })
+      }
+      return new Response('', {
+        status: 200,
+        headers: { etag: 'W/"next-strong-etag"' },
+      })
+    }
+    return new Response('', { status: 200 })
+  }
+
+  const r2 = createR2Backend({ accountId: 'acc1', accessKeyId: 'ak', secretAccessKey: 'sk', bucket: 'priv' }, fakeFetch)
+  const got = await r2.get('sync/manifest.json')
+  assert.equal(got.etag, '"df69df45cd444731b369d892aa35c4f0"')
+
+  const put1 = await r2.put('sync/manifest.json', new TextEncoder().encode('{"revision":2}'), { ifMatch: got.etag })
+  assert.equal(put1.etag, '"next-strong-etag"')
+
+  // Also defensively strips W/ if a caller passes a weak ETag directly into ifMatch
+  await r2.put('sync/manifest.json', new TextEncoder().encode('{"revision":3}'), { ifMatch: 'W/"next-strong-etag"' })
+  assert.deepEqual(seenIfMatch, ['"df69df45cd444731b369d892aa35c4f0"', '"next-strong-etag"'])
+})
+
 test('src/cloud-r2.js has zero node: imports', async () => {
   const source = await readFile(new URL('../src/cloud-r2.js', import.meta.url), 'utf8')
   assert.equal(/\bfrom\s+['"]node:/.test(source), false)
