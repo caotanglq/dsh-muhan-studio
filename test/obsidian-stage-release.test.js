@@ -26,7 +26,7 @@ test('stageObsidianRelease 产出精简自包含仓库，可独立构建出逐�
     })
 
     assert.equal(res.version, '0.4.15')
-    for (const file of ['manifest.json', 'versions.json', 'styles.css', 'README.md', 'LICENSE', 'package.json', '.gitignore', 'scripts/build.mjs']) {
+    for (const file of ['manifest.json', 'versions.json', 'styles.css', 'README.md', 'README.zh-CN.md', 'icon.svg', 'LICENSE', 'package.json', '.gitignore', 'scripts/build.mjs']) {
       assert.ok(existsSync(join(stagedDir, file)), `missing staged file: ${file}`)
     }
     for (const asset of ['main.js', 'manifest.json', 'styles.css']) {

@@ -159,6 +159,12 @@ export async function stageObsidianRelease({
   writeFileSync(join(absOut, 'versions.json'), versionsJson)
   writeFileSync(join(absOut, 'styles.css'), stylesCss)
   copyFileSync(join(absRoot, 'obsidian/README.md'), join(absOut, 'README.md'))
+  if (existsSync(join(absRoot, 'obsidian/README.zh-CN.md'))) {
+    copyFileSync(join(absRoot, 'obsidian/README.zh-CN.md'), join(absOut, 'README.zh-CN.md'))
+  }
+  if (existsSync(join(absRoot, 'icon.svg'))) {
+    copyFileSync(join(absRoot, 'icon.svg'), join(absOut, 'icon.svg'))
+  }
   if (existsSync(join(absRoot, 'LICENSE'))) {
     copyFileSync(join(absRoot, 'LICENSE'), join(absOut, 'LICENSE'))
   }
