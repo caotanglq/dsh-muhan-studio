@@ -8,6 +8,7 @@ import { BANNER_STYLES } from './banner.js'
 import { STYLE_NAMES, THEME_NAMES } from './layout.js'
 import { resolveExperimentPair } from './review-growth/comparison.js'
 import { isDecisionStale } from './review-growth/decisions.js'
+import { summarizeMethodEvidence, summarizeNoteEvidence } from './review-growth/evidence.js'
 import { parseWorkbook } from './xls.js'
 
 const BUNDLED = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills')
@@ -406,6 +407,14 @@ export function buildInsights(state, drafts, range = 'all') {
   const reviewEvidence = state.reviewEvidence && typeof state.reviewEvidence === 'object' && !Array.isArray(state.reviewEvidence)
     ? state.reviewEvidence
     : {}
+  const methodSummary = summarizeMethodEvidence({
+    experiments,
+    reviewDecisions,
+    articles: allRows,
+    details,
+    drafts: draftsList,
+  })
+  const notePatternSummary = summarizeNoteEvidence({ reviewEvidence })
   return {
     hasData: Boolean(tendency || state.growth || details.length),
     details,
@@ -415,6 +424,8 @@ export function buildInsights(state, drafts, range = 'all') {
     primaryAttemptByDraft,
     reviewDecisions,
     reviewEvidence,
+    methodSummary,
+    notePatternSummary,
     topicOptions: [...new Set([
       ...details.map(d => String(d.topic ?? '').trim()),
       ...drafts.map(d => String(d.reviewTopic ?? '').trim()),
