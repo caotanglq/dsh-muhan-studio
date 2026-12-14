@@ -503,14 +503,47 @@ export function InsightsView() {
   const [status, setStatus] = React.useState('all')
   const [openKey, setOpenKey] = React.useState(null)
   const [detailView, setDetailView] = React.useState(null)
-  const openDetail = (key, section, peer, experiment) => setDetailView({ key, section, peer, experiment })
+  const [focusedExperimentId, setFocusedExperimentId] = React.useState(null)
+  const returnViewRef = React.useRef(null)
+  const openDetail = (key, section, peer, experiment) => {
+    returnViewRef.current = {
+      range,
+      openKey,
+      scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
+      focusEl: typeof document !== 'undefined' ? document.activeElement : null,
+    }
+    setDetailView({ key, section, peer, experiment })
+  }
+  const closeDetail = () => {
+    setDetailView(null)
+    const saved = returnViewRef.current
+    returnViewRef.current = null
+    if (!saved) return
+    setOpenKey(saved.openKey)
+    requestAnimationFrame(() => {
+      if (typeof window !== 'undefined' && Number.isFinite(saved.scrollY)) {
+        window.scrollTo({ top: saved.scrollY, behavior: 'auto' })
+      }
+      if (saved.focusEl && typeof saved.focusEl.focus === 'function' && saved.focusEl.isConnected) {
+        saved.focusEl.focus({ preventScroll: true })
+      }
+    })
+  }
   const fileRef = React.useRef(null)
   React.useEffect(() => { loadInsights() }, [])
-  // 今日台留下的一次性信标：等复盘数据到位后再打开明细，否则弹窗找不到这份明细。
+  // 今日台留下的一次性信标：等复盘数据到位后再打开明细；若来源明细缺失，则展开列表里对应的尝试。
   const insightsOpen = useStudio(s => s.insightsOpen)
   React.useEffect(() => {
     if (!insightsOpen || !insights) return
-    openDetail(insightsOpen.key, insightsOpen.section, null, insightsOpen.experiment)
+    const hasDetail = insightsOpen.key && (insights.details ?? []).some(d => d.key === insightsOpen.key)
+    if (hasDetail) {
+      openDetail(insightsOpen.key, insightsOpen.section, null, insightsOpen.experiment)
+    } else if (insightsOpen.experiment) {
+      setFocusedExperimentId(insightsOpen.experiment)
+      requestAnimationFrame(() => {
+        document.getElementById(`ws-review-exp-${insightsOpen.experiment}`)?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' })
+      })
+    }
     setState({ insightsOpen: null })
   }, [insightsOpen, insights])
   const verdicts = React.useMemo(() => insights?.articles ? articleVerdicts(insights.articles, insights.details ?? []) : new Map(), [insights])
@@ -649,7 +682,7 @@ export function InsightsView() {
         renderExperiment={({ detail, initialAction, initialMetric, onDone }) => <ExperimentCard source={detail} initialAction={initialAction} initialMetric={initialMetric}
           details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} pending={pending} onSaved={onDone} />} /> : null}
 
-      <Experiments experiments={experiments} details={details} drafts={insights.drafts} onOpen={openDetail}
+      <Experiments experiments={experiments} details={details} drafts={insights.drafts} onOpen={openDetail} focusedExperimentId={focusedExperimentId}
         renderPending={item => <ExperimentCard experiment={item} source={{ draftId: insights.articles.find(a => a.key === item.sourceArticleKey)?.articleId }} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} pending={pending} />} />
       {tendency ? <Patterns insights={insights} filter={filter} onPick={pick} onPreviewRule={previewInsightRule} pending={pending} /> : null}
       <div className="ws-review-folds">
@@ -675,7 +708,7 @@ export function InsightsView() {
       </div>
     </div>
 
-    {selectedDetail ? <DetailDialog key={selectedDetail.key} detail={selectedDetail} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} targets={insights.detailTargets} pending={pending} initialSection={detailView.section} initialPeer={detailView.peer} initialExperiment={detailView.experiment} onClose={() => setDetailView(null)} /> : null}
+    {selectedDetail ? <DetailDialog key={selectedDetail.key} detail={selectedDetail} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} targets={insights.detailTargets} pending={pending} initialSection={detailView.section} initialPeer={detailView.peer} initialExperiment={detailView.experiment} onClose={closeDetail} /> : null}
     {preview ? <RuleDialog preview={preview} pending={pending} /> : null}
   </>)
 }

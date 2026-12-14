@@ -7,7 +7,7 @@ const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '�
 const weekdayIndex = date => (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7
 const COMPARE = [['hook', '标题套路'], ['banner', '开头横幅'], ['skin', '正文皮肤']]
 
-export function Experiments({ experiments, details, drafts, onOpen, renderPending }) {
+export function Experiments({ experiments, details, drafts, onOpen, renderPending, focusedExperimentId = null }) {
   if (!experiments.length) return null
   return (
     <section className="ws-review-section" aria-labelledby="ws-review-exps-title">
@@ -18,15 +18,16 @@ export function Experiments({ experiments, details, drafts, onOpen, renderPendin
       <ul className="ws-review-lines">
         {experiments.map(item => {
           const source = details.find(detail => detail.key === item.sourceKey)
+            ?? (item.sourceArticleKey ? details.find(detail => detail.articleKey === item.sourceArticleKey) : null)
           const draft = drafts.find(row => row.id === item.draftId)
           const { status } = experimentProgress({ experiment: item, source, details, drafts })
           const body = <>
-            <span className="ws-review-line-copy"><b title={item.action}>{item.action}</b><small>{draft ? `用在《${draft.title}》` : '还没关联稿件'}</small></span>
+            <span className="ws-review-line-copy"><b title={item.action}>{item.action}</b><small>{draft ? `用在《${draft.title}》` : item.draftId ? '原关联稿已删除' : '还没关联稿件'}</small></span>
             <span className="ws-review-line-end">{status}</span>
           </>
-          return <li key={item.id}>
+          return <li key={item.id} id={`ws-review-exp-${item.id}`}>
             {source ? <button type="button" className="ws-review-line ws-calm-row" onClick={() => onOpen(source.key, 'score', null, item.id)}>{body}</button>
-               : (item.sourceArticleKey || item.lessonId) && renderPending ? <details className="ws-review-diag">
+               : (item.sourceArticleKey || item.lessonId) && renderPending ? <details className="ws-review-diag" open={focusedExperimentId === item.id || undefined}>
                 <summary className="ws-review-line">{body}</summary>
                 <small>{item.sourceTitle ? `来自《${item.sourceTitle}》` : '来自收藏原句'} · 待补原稿明细</small>
                 {renderPending(item)}

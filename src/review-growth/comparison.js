@@ -101,11 +101,12 @@ export function compareWeek(a, b, metric) {
   }
 }
 
-export function resolveExperimentPair({ experiment = null, draftId = experiment?.draftId ?? '', source = null, details = [], drafts = [] } = {}) {
+export function resolveExperimentPair({ experiment = null, draftId = experiment?.draftId ?? '', source = null, details = [], drafts = null } = {}) {
   const allDetails = Array.isArray(details) ? details : []
-  const allDrafts = Array.isArray(drafts) ? drafts : []
+  const hasDraftCatalog = Array.isArray(drafts)
+  const allDrafts = hasDraftCatalog ? drafts : []
   const resolvedDraftId = draftId || ''
-  const savedDraft = resolvedDraftId ? (allDrafts.find(d => d?.id === resolvedDraftId) ?? null) : null
+  const savedDraft = resolvedDraftId && hasDraftCatalog ? (allDrafts.find(d => d?.id === resolvedDraftId) ?? null) : null
 
   let resolvedSource = source ?? null
   if (!resolvedSource && experiment?.sourceKey) {
@@ -120,7 +121,8 @@ export function resolveExperimentPair({ experiment = null, draftId = experiment?
   const sourceCheck = resolvedSource ? inspectWeekWindow(resolvedSource, 7) : null
   const sourceWindow = sourceCheck?.window ?? null
 
-  const candidateRows = savedDraft
+  const allowTargetMatch = Boolean(resolvedDraftId) && (Boolean(savedDraft) || !hasDraftCatalog)
+  const candidateRows = allowTargetMatch
     ? allDetails.filter(d => (
       d
       && d.draftId === resolvedDraftId
