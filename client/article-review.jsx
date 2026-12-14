@@ -10,21 +10,29 @@ export function useLessons() {
   async function update(body) {
     setBusy(true)
     setError('')
-    try { setItems(await postJson('insights/review-lessons', body)) }
-    catch (err) { setError(err.message || '写作经验读取失败') }
-    finally { setBusy(false) }
+    try {
+      const next = await postJson('insights/review-lessons', body)
+      setItems(next)
+      return next
+    } catch (err) {
+      setError(err.message || '写作经验读取失败')
+      return null
+    } finally {
+      setBusy(false)
+    }
   }
   React.useEffect(() => { update({}) }, [])
   return { items, error, busy, update }
 }
 
-export function LessonShelf({ lessons }) {
+export function LessonShelf({ lessons, onBringLesson }) {
   return <>
     {lessons.error && <p role="alert">{lessons.error}</p>}
     {lessons.items.length > 0 && <details className="ws-lesson-shelf">
       <summary>收藏的写作经验 · {lessons.items.length}</summary>
       {lessons.items.map(item => <div key={item.id}>
         <div><p>{item.text}</p>{item.quote && <blockquote>{item.quote}</blockquote>}<small>{item.part && item.part + ' · '}《{item.title}》</small></div>
+        {onBringLesson ? <button className="ws-ed-ulink" type="button" disabled={lessons.busy} onClick={() => onBringLesson(item)}>带到新稿</button> : null}
         <button className="ws-ed-ulink" type="button" onClick={() => copyText([item.part, item.text, item.quote].filter(Boolean).join('\n'), '已复制写作经验')}>复制</button>
         <button className="ws-ed-ulink" type="button" disabled={lessons.busy} onClick={() => lessons.update({ remove: item.id })}>取消收藏</button>
       </div>)}
@@ -32,18 +40,24 @@ export function LessonShelf({ lessons }) {
   </>
 }
 
-function SaveLesson({ row, lessons, text, part = '', quote = '' }) {
+function SaveLesson({ row, lessons, text, part = '', quote = '', onBringLesson }) {
   const hit = lessons.items.find(item => item.key === row.key && item.text === text.trim() && (item.part ?? '') === part && (item.quote ?? '') === quote.trim())
-  return <button type="button" className="ws-critique-save" aria-label={hit ? '取消收藏经验' : '收藏写作经验'}
-    title={hit ? '已收藏 · 点击取消' : '收藏写作经验'} aria-pressed={Boolean(hit)} disabled={lessons.busy}
-    onClick={() => lessons.update(hit ? { remove: hit.id } : { key: row.key, title: row.title, text, part, quote })}>
-    <svg width="18" height="18" viewBox="0 0 24 24" fill={hit ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z" />
-    </svg>
-  </button>
+  return <span className="ws-critique-save-wrap">
+    {hit && onBringLesson ? (
+      <button type="button" className="ws-ed-ulink ws-critique-bring" disabled={lessons.busy}
+        onClick={() => onBringLesson(hit, row.articleId)}>带到新稿</button>
+    ) : null}
+    <button type="button" className="ws-critique-save" aria-label={hit ? '取消收藏经验' : '收藏写作经验'}
+      title={hit ? '已收藏 · 点击取消' : '收藏写作经验'} aria-pressed={Boolean(hit)} disabled={lessons.busy}
+      onClick={() => lessons.update(hit ? { remove: hit.id } : { key: row.key, title: row.title, text, part, quote })}>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill={hit ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4.5L5 21V4a1 1 0 0 1 1-1Z" />
+      </svg>
+    </button>
+  </span>
 }
 
-function ReviewNote({ note, row, lessons }) {
+function ReviewNote({ note, row, lessons, onBringLesson }) {
   return <details className="ws-critique-note" open={note.decision !== '保留'}>
     <summary><b>{note.part}</b><span data-decision={note.decision}>{note.decision}</span><span>{note.summary}</span></summary>
     <div className="ws-critique-body">
@@ -51,7 +65,7 @@ function ReviewNote({ note, row, lessons }) {
       <div className="ws-critique-pair">
         <div><small>{note.paragraph ? `原文 · 第 ${note.paragraph} 个文字段` : '发表标题'}</small>
           <p>{note.quote}</p>
-          {note.decision === '保留' && <SaveLesson row={row} lessons={lessons} text={note.comment} part={note.part} quote={note.quote} />}
+          {note.decision === '保留' && <SaveLesson row={row} lessons={lessons} text={note.comment} part={note.part} quote={note.quote} onBringLesson={onBringLesson} />}
         </div>
         {note.rewrite && <div><small>改写示范</small>
           <p>{note.rewrite}</p>
@@ -62,7 +76,7 @@ function ReviewNote({ note, row, lessons }) {
   </details>
 }
 
-function Report({ result: { review, facts }, row, lessons }) {
+function Report({ result: { review, facts }, row, lessons, onBringLesson }) {
   const { metrics, markers } = review
   const comparison = facts.comparable && metrics.some(metric => metric.id === 'reads7')
     ? `${facts.sameTopic ? '同题材' : '历史'}首周阅读中位数 ${facts.median7.toLocaleString('zh-CN')}`
@@ -79,7 +93,7 @@ function Report({ result: { review, facts }, row, lessons }) {
     </div>
     {review.notes.length > 0 && <>
       <dl className="ws-critique-lead">
-        {review.strength && <><dt>值得保留</dt><dd><span>{review.strength}</span><SaveLesson lessons={lessons} row={row} text={review.strength} /></dd></>}
+        {review.strength && <><dt>值得保留</dt><dd><span>{review.strength}</span><SaveLesson lessons={lessons} row={row} text={review.strength} onBringLesson={onBringLesson} /></dd></>}
         <dt className="is-focus">优先调整</dt><dd>{review.focus}</dd>
       </dl>
       {markers.length > 0 && <details className="ws-critique-markers">
@@ -87,7 +101,7 @@ function Report({ result: { review, facts }, row, lessons }) {
         <p>{markers.map(m => `${m.after ? `第 ${m.after} 个文字段后` : '首段前'} · ${m.kind}`).join('，')}</p>
       </details>}
       <div className="ws-critique-caption"><b>逐项批注</b><small>展开查看原文和理由</small></div>
-      {review.notes.map(note => <ReviewNote key={note.part} note={note} lessons={lessons} row={row} />)}
+      {review.notes.map(note => <ReviewNote key={note.part} note={note} lessons={lessons} row={row} onBringLesson={onBringLesson} />)}
     </>}
   </div>
 }
@@ -142,7 +156,7 @@ function PasteSource({ onUse, onCancel, confirmed }) {
   </div>
 }
 
-export function ArticleReview({ row, drafts, lessons, verdict, suggestion, renderExperiment, recording, setRecording }) {
+export function ArticleReview({ row, drafts, lessons, verdict, suggestion, renderExperiment, recording, setRecording, onBringLesson }) {
   const [mode, setMode] = React.useState(row.matched ? 'draft' : 'data')
   const [text, setText] = React.useState('')
   const [history, setHistory] = React.useState(false)
@@ -234,7 +248,7 @@ export function ArticleReview({ row, drafts, lessons, verdict, suggestion, rende
     </details>}
     {error && <p role="alert" className="ws-critique-error">{error}</p>}
     <div hidden={!history && !ready}>
-      {review && <Report key={'report-' + review.createdAt} result={{ facts: review.facts ?? active?.facts ?? {}, review }} row={row} lessons={lessons} />}
+      {review && <Report key={'report-' + review.createdAt} result={{ facts: review.facts ?? active?.facts ?? {}, review }} row={row} lessons={lessons} onBringLesson={onBringLesson} />}
       <NextTry row={row} review={review} busy={busy} recording={recording} setRecording={setRecording} key={'attempt-' + (review?.createdAt ?? row.key)} detail={verdict.detail} suggestion={review?.action ?? suggestion} renderExperiment={renderExperiment} />
     </div>
     {pickingDraft ? (

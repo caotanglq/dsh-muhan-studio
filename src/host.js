@@ -53,7 +53,7 @@ import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
 import { ensureMigratedLessons, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
 import { REFERENCE_STATES, referenceKey } from './review-growth/references.js'
-import { applyRule, buildInsights, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
+import { applyRule, buildInsights, enrichRows, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
 import { Pipeline } from './pipeline.js'
 import { runPreflight } from './preflight.js'
@@ -2177,6 +2177,10 @@ export async function route(deps, req, res) {
           if (!draft) throw Object.assign(new Error('找不到目标稿件'), { status: 404 })
           if (draft.publishedAt || draft.archivedAt) {
             throw Object.assign(new Error('只能为未发表且未归档的稿件设置参考'), { status: 400 })
+          }
+          const boundIds = new Set(enrichRows(state, articles).map(r => r.articleId).filter(Boolean))
+          if (boundIds.has(draftId)) {
+            throw Object.assign(new Error('该稿件已关联发表文章，请选择未发表的新稿'), { status: 400 })
           }
           if (!state.lessons || !Object.hasOwn(state.lessons, lessonId)) {
             throw Object.assign(new Error('找不到对应的收藏经验'), { status: 404 })

@@ -798,7 +798,10 @@ test('Task 1 收藏与稿件引用分离：读写、去重、并发版本、删�
   const removed = await growth('reference.set', { draftId: d2.id, lessonId: lesson.id, state: 'removed' })
   assert.equal(removed.draftReferences[referenceKey(d2.id, lesson.id)], undefined)
 
-  // 负例：已发表、已归档、跨区假 ID、未知 op
+  // 负例：已发表、已归档、已绑定发表文章、跨区假 ID、未知 op
+  const boundDraft = matchedDrafts()[0]
+  await store.update(s => { s.articles.push(boundDraft) })
+  await assert.rejects(growth('reference.set', { draftId: boundDraft.id, lessonId: lesson.id, state: 'pinned' }), { status: 400 })
   await assert.rejects(growth('reference.set', { draftId: pub.id, lessonId: lesson.id, state: 'pinned' }), { status: 400 })
   await assert.rejects(growth('reference.set', { draftId: arch.id, lessonId: lesson.id, state: 'pinned' }), { status: 400 })
   await assert.rejects(growth('reference.set', { draftId: 'foreign_draft', lessonId: lesson.id, state: 'pinned' }), { status: 404 })

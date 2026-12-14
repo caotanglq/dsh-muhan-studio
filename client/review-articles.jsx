@@ -1,9 +1,10 @@
 // 复盘页「本期文章」：整行列表，点行就地展开诊断（三环节 + 下一篇试试 + 标签）。
 import React from 'react'
 import { ArticleReview, LessonShelf, useLessons } from './article-review.jsx'
+import { DraftPickerDialog } from './draft-picker.jsx'
 import { diagnoseArticle } from './article-score.js'
 import { HOOKS, HOOK_IDS } from '../src/article.js'
-import { setInsightHook } from './state.js'
+import { mutateGrowth, setInsightHook, useStudio } from './state.js'
 import { SlidingTabs } from './motion.jsx'
 import { STAGE_ACTIONS, scoreFeedback, verdictLabel } from './review-model.js'
 
@@ -61,7 +62,7 @@ function StageCells({ v }) {
   </div>
 }
 
-function Diagnosis({ lessons, row, v, drafts, onOpenDetail, onImport, renderExperiment }) {
+function Diagnosis({ lessons, row, v, drafts, onOpenDetail, onImport, renderExperiment, onBringLesson }) {
   const [recording, setRecording] = React.useState(false)
   const suggestion = v.kind === 'none' || v.kind === 'partial' ? null : nextTry(v)
   const line = compareLine(v)
@@ -80,7 +81,8 @@ function Diagnosis({ lessons, row, v, drafts, onOpenDetail, onImport, renderExpe
       </div>
     </>}
     <ArticleReview key={row.articleId ?? 'unmatched'} row={row} drafts={drafts} lessons={lessons}
-      recording={recording} setRecording={setRecording} verdict={v} suggestion={suggestion} renderExperiment={renderExperiment} />
+      recording={recording} setRecording={setRecording} verdict={v} suggestion={suggestion}
+      renderExperiment={renderExperiment} onBringLesson={onBringLesson} />
     <div className="ws-review-tags">
       <span>标题套路</span><HookSelect row={row} />
       <span className={row.banner ? '' : 'is-none'}>{row.bannerName ?? '横幅未记录'}</span>
@@ -93,6 +95,21 @@ const NO_VERDICT = { kind: 'none', detail: null, delta: null, sameTopic: false, 
 
 export function ArticleList({ status, onStatus, rows, verdicts, drafts, sort, onSort, filterGroup, onClearFilter, openKey, onToggle, onOpenDetail, onImport, renderExperiment }) {
   const lessons = useLessons()
+  const draftReferences = useStudio(s => s.insights?.draftReferences ?? {})
+  const pending = useStudio(s => s.pending)
+  const [bringState, setBringState] = React.useState(null)
+  const onBringLesson = (lesson, sourceArticleId = null) => {
+    const matchedRow = sourceArticleId ? null : rows.find(r => r.key === lesson.key)
+    setBringState({ lesson, sourceId: sourceArticleId ?? matchedRow?.articleId ?? null })
+  }
+  const pinnedDraftIds = React.useMemo(() => {
+    if (!bringState?.lesson) return new Set()
+    const out = new Set()
+    for (const ref of Object.values(draftReferences)) {
+      if (ref?.lessonId === bringState.lesson.id && ref.state === 'pinned') out.add(ref.draftId)
+    }
+    return out
+  }, [bringState, draftReferences])
   const kindOf = row => verdicts.get(row.key)?.kind ?? 'none'
   const visible = status === 'all' ? rows : rows.filter(row => kindOf(row) === status)
   const groups = [['all', '全部', rows.length], ['low', '偏低', rows.filter(row => kindOf(row) === 'low').length],
@@ -115,7 +132,7 @@ export function ArticleList({ status, onStatus, rows, verdicts, drafts, sort, on
         <button type="button" className={sort === 'date' ? 'is-on' : ''} aria-pressed={sort === 'date'} onClick={() => onSort('date')}>按日期</button>
       </SlidingTabs>
     </div>
-    <LessonShelf lessons={lessons} />
+    <LessonShelf lessons={lessons} onBringLesson={onBringLesson} />
     <div className="ws-review-columns" aria-hidden="true">
       <span>发表</span><span>文章标题</span><span>统计期阅读</span><span>首 7 天表现</span>
     </div>
@@ -139,10 +156,22 @@ export function ArticleList({ status, onStatus, rows, verdicts, drafts, sort, on
             <svg className="ws-review-chevron" aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m4 6 4 4 4-4" /></svg>
           </button>
           <div className="ws-review-expand" id={panelId}>
-            <div>{open || closing === row.key ? <Diagnosis lessons={lessons} row={row} v={v} drafts={drafts} onOpenDetail={onOpenDetail} onImport={onImport} renderExperiment={renderExperiment} /> : null}</div>
+            <div>{open || closing === row.key ? <Diagnosis lessons={lessons} row={row} v={v} drafts={drafts} onOpenDetail={onOpenDetail} onImport={onImport} renderExperiment={renderExperiment} onBringLesson={onBringLesson} /> : null}</div>
           </div>
         </li>
       })}
     </ul> : <p className="ws-review-empty">{filterGroup || status !== 'all' ? '没有符合筛选的文章。' : '这个范围里没有文章。'}</p>}
+    {bringState ? (
+      <DraftPickerDialog
+        purpose="target"
+        lesson={bringState.lesson}
+        sourceId={bringState.sourceId}
+        pinnedDraftIds={pinnedDraftIds}
+        drafts={drafts}
+        busy={pending === 'insights/growth'}
+        onSelect={draftId => mutateGrowth('reference.set', { draftId, lessonId: bringState.lesson.id, state: 'pinned' })}
+        onClose={() => setBringState(null)}
+      />
+    ) : null}
   </section>
 }

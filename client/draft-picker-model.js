@@ -1,5 +1,6 @@
 // 稿面原稿关联选择器纯模型：标题去转义与副本折叠、相似度与日期智能排序、关键词高亮分片。
 import { cleanDisplayTitle } from '../src/article.js'
+import { targetDrafts } from '../src/review-growth/references.js'
 
 const COPY_SUFFIX_RE = /(?:\s*[（(]副本(?:\s*\d+)?[)）])+$/u
 const SINGLE_COPY_RE = /[（(]副本(?:\s*\d+)?[)）]/gu
@@ -157,4 +158,38 @@ export function rankDraftsForRow(drafts, row, query = '') {
       || a.display.localeCompare(b.display, 'zh-CN')
     )
   return { recommended, others, all: [...recommended, ...others] }
+}
+
+export function rankTargetDrafts(drafts, { sourceId = null, pinnedDraftIds = null, query = '' } = {}) {
+  const pinnedSet = pinnedDraftIds instanceof Set ? pinnedDraftIds : new Set(pinnedDraftIds ?? [])
+  const terms = String(query ?? '').normalize('NFKC').toLowerCase().trim().split(/\s+/).filter(Boolean)
+  const eligible = targetDrafts(drafts, sourceId).map(draft => {
+    const { display, copies } = parseDraftTitle(draft.title)
+    const excerpt = String(draft.excerpt ?? '').trim()
+    const chars = typeof draft.chars === 'number' ? draft.chars : null
+    const isPinned = pinnedSet.has(draft.id)
+    return {
+      draft,
+      id: draft.id,
+      display,
+      copies,
+      excerpt,
+      chars,
+      dateLabel: formatShortDate(draft.updatedAt),
+      sortDate: dateValue(draft),
+      isCurrent: isPinned,
+      boundElsewhere: false,
+      archived: false,
+      score: 0,
+      sim: 0,
+      reason: isPinned ? '已带入本篇' : '',
+    }
+  })
+  const filtered = terms.length
+    ? eligible.filter(item => {
+      const hay = `${item.display} ${item.excerpt} ${item.sortDate}`.normalize('NFKC').toLowerCase()
+      return terms.every(term => hay.includes(term))
+    })
+    : eligible
+  return { recommended: [], others: filtered, all: filtered }
 }

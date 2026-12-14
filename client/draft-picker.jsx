@@ -1,7 +1,7 @@
 // 稿面原稿关联弹窗：校样目录式编排，支持智能推荐、实时检索、关键词高亮与完整键盘操作。
 import React from 'react'
 import { useDialogClose } from './motion.jsx'
-import { formatChars, highlightParts, parseDraftTitle, rankDraftsForRow } from './draft-picker-model.js'
+import { formatChars, highlightParts, parseDraftTitle, rankDraftsForRow, rankTargetDrafts } from './draft-picker-model.js'
 
 const fmt = n => Number(n ?? 0).toLocaleString('zh-CN')
 
@@ -11,11 +11,11 @@ function Highlight({ text, query }) {
   )
 }
 
-function DraftOption({ item, index, active, query, busy, onHover, onPick }) {
+function DraftOption({ item, index, active, query, busy, purpose, onHover, onPick }) {
   const charsLabel = formatChars(item.chars)
   const meta = [charsLabel, item.dateLabel].filter(Boolean).join(' · ')
   const badge = item.isCurrent
-    ? { text: '当前关联', tone: 'accent' }
+    ? { text: purpose === 'target' ? '已带入本篇' : '当前关联', tone: 'accent' }
     : item.reason
       ? { text: item.reason, tone: 'rec' }
       : item.boundElsewhere
@@ -54,18 +54,44 @@ function DraftOption({ item, index, active, query, busy, onHover, onPick }) {
   )
 }
 
-export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlink, onAutoMatch, onClose }) {
+export function DraftPickerDialog({
+  purpose = 'source',
+  row = null,
+  lesson = null,
+  sourceId = null,
+  pinnedDraftIds = null,
+  drafts,
+  busy = false,
+  onSelect,
+  onUnlink,
+  onAutoMatch,
+  onClose,
+}) {
   const modal = React.useRef(null)
   const inputRef = React.useRef(null)
   const listRef = React.useRef(null)
+  const returnFocusRef = React.useRef(typeof document !== 'undefined' ? document.activeElement : null)
   const headingId = React.useId()
   const [query, setQuery] = React.useState('')
   const [activeIndex, setActiveIndex] = React.useState(0)
   const [saving, setSaving] = React.useState(false)
-  const { closing, requestClose } = useDialogClose(onClose)
+  const handleClose = React.useCallback(() => {
+    onClose?.()
+    const opener = returnFocusRef.current
+    if (opener && typeof opener.focus === 'function') {
+      requestAnimationFrame(() => opener.focus({ preventScroll: true }))
+    }
+  }, [onClose])
+  const { closing, requestClose } = useDialogClose(handleClose)
   const locked = busy || saving
+  const isTarget = purpose === 'target'
 
-  const ranked = React.useMemo(() => rankDraftsForRow(drafts, row, query), [drafts, row, query])
+  const ranked = React.useMemo(
+    () => (isTarget
+      ? rankTargetDrafts(drafts, { sourceId: sourceId ?? row?.articleId ?? null, pinnedDraftIds, query })
+      : rankDraftsForRow(drafts, row, query)),
+    [isTarget, drafts, sourceId, row, pinnedDraftIds, query],
+  )
   const { recommended, others, all } = ranked
 
   React.useEffect(() => {
@@ -91,7 +117,7 @@ export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlin
 
   const pick = async articleId => {
     if (locked) return
-    if (articleId && articleId === row?.articleId) {
+    if (!isTarget && articleId && articleId === row?.articleId) {
       requestClose()
       return
     }
@@ -121,11 +147,15 @@ export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlin
     }
   }
 
-  const targetTitle = parseDraftTitle(row?.title).display
-  const targetMeta = [
-    row?.publishedAt ? `发表于 ${row.publishedAt}` : null,
-    typeof row?.reads === 'number' ? `统计期阅读 ${fmt(row.reads)}` : null,
-  ].filter(Boolean).join(' · ')
+  const targetTitle = isTarget
+    ? (lesson?.text || '选择要带入参考的新稿')
+    : parseDraftTitle(row?.title).display
+  const targetMeta = isTarget
+    ? [lesson?.part || null, lesson?.title ? `来自《${parseDraftTitle(lesson.title).display}》` : null].filter(Boolean).join(' · ')
+    : [
+      row?.publishedAt ? `发表于 ${row.publishedAt}` : null,
+      typeof row?.reads === 'number' ? `统计期阅读 ${fmt(row.reads)}` : null,
+    ].filter(Boolean).join(' · ')
 
   const indexOf = id => all.findIndex(item => item.id === id)
 
@@ -141,10 +171,11 @@ export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlin
       <header className="ws-dp-head">
         <div className="ws-dp-target">
           <div className="ws-dp-eyebrow">
-            <span>关联稿面原稿</span>
-            {row?.matched ? <span className="ws-dp-eyebrow-pill">已关联</span> : null}
+            <span>{isTarget ? '带到新稿 · 参考原句' : '关联稿面原稿'}</span>
+            {!isTarget && row?.matched ? <span className="ws-dp-eyebrow-pill">已关联</span> : null}
           </div>
           <h2 id={headingId} className="ws-dp-title" title={targetTitle}>{targetTitle}</h2>
+          {isTarget && lesson?.quote ? <blockquote className="ws-dp-lesson-quote">{lesson.quote}</blockquote> : null}
           {targetMeta ? <p className="ws-dp-target-meta">{targetMeta}</p> : null}
         </div>
         <button type="button" className="ws-icon-btn ws-dp-close" aria-label="关闭" onClick={requestClose}>
@@ -163,7 +194,7 @@ export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlin
           aria-label="搜索稿件标题或正文片段"
           aria-controls="ws-dp-listbox"
           aria-activedescendant={all.length ? `ws-dp-opt-${activeIndex}` : undefined}
-          placeholder="搜索稿件标题、正文关键词或日期…"
+          placeholder={isTarget ? '搜索未发表的新稿标题或正文片段…' : '搜索稿件标题、正文关键词或日期…'}
           onChange={e => setQuery(e.target.value)}
         />
         {query ? (
@@ -171,13 +202,13 @@ export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlin
             <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" /></svg>
           </button>
         ) : null}
-        <span className="ws-dp-count">{query.trim() ? `命中 ${all.length} 篇` : `共 ${drafts.length} 篇`}</span>
+        <span className="ws-dp-count">{query.trim() ? `命中 ${all.length} 篇` : `共 ${all.length} 篇`}</span>
       </div>
 
       <div className="ws-dp-body" ref={listRef}>
         {all.length === 0 ? (
           <div className="ws-dp-empty">
-            <p>{query.trim() ? `没有找到包含「${query.trim()}」的稿件` : '稿面里还没有可关联的稿件'}</p>
+            <p>{query.trim() ? `没有找到包含「${query.trim()}」的稿件` : (isTarget ? '还没有未发表的新稿可选，去稿面新建一篇再来带入' : '稿面里还没有可关联的稿件')}</p>
             {query.trim() ? <button type="button" className="ws-ed-ulink" onClick={() => { setQuery(''); inputRef.current?.focus() }}>清空搜索</button> : null}
           </div>
         ) : (
@@ -191,7 +222,7 @@ export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlin
                 <ul className="ws-dp-list">
                   {recommended.map(item => {
                     const idx = indexOf(item.id)
-                    return <DraftOption key={item.id} item={item} index={idx} active={idx === activeIndex} query={query} busy={locked} onHover={setActiveIndex} onPick={pick} />
+                    return <DraftOption key={item.id} item={item} index={idx} active={idx === activeIndex} query={query} busy={locked} purpose={purpose} onHover={setActiveIndex} onPick={pick} />
                   })}
                 </ul>
               </section>
@@ -207,7 +238,7 @@ export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlin
                 <ul className="ws-dp-list">
                   {others.map(item => {
                     const idx = indexOf(item.id)
-                    return <DraftOption key={item.id} item={item} index={idx} active={idx === activeIndex} query={query} busy={locked} onHover={setActiveIndex} onPick={pick} />
+                    return <DraftOption key={item.id} item={item} index={idx} active={idx === activeIndex} query={query} busy={locked} purpose={purpose} onHover={setActiveIndex} onPick={pick} />
                   })}
                 </ul>
               </section>
@@ -218,22 +249,22 @@ export function DraftPickerDialog({ row, drafts, busy = false, onSelect, onUnlin
 
       <footer className="ws-dp-foot">
         <div className="ws-dp-foot-left">
-          {row?.matched && onUnlink ? (
+          {!isTarget && row?.matched && onUnlink ? (
             <button type="button" className="ws-dp-foot-link is-danger" disabled={locked} onClick={async () => {
               setSaving(true)
               try { await onUnlink(); requestClose() } finally { setSaving(false) }
             }}>解除关联</button>
-          ) : onAutoMatch ? (
+          ) : !isTarget && onAutoMatch ? (
             <button type="button" className="ws-dp-foot-link" disabled={locked} onClick={async () => {
               setSaving(true)
               try { await onAutoMatch(); requestClose() } finally { setSaving(false) }
             }}>重新自动匹配</button>
           ) : null}
-          <span className="ws-dp-foot-note">仅对照正文复盘，不改动原稿</span>
+          <span className="ws-dp-foot-note">{isTarget ? '仅作为新稿参考原句，不改动原稿关联' : '仅对照正文复盘，不改动原稿'}</span>
         </div>
         <div className="ws-dp-keys" aria-hidden="true">
           <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-          <span><kbd>⏎</kbd> 关联</span>
+          <span><kbd>⏎</kbd> {isTarget ? '带入' : '关联'}</span>
           <span><kbd>Esc</kbd> 关闭</span>
         </div>
       </footer>

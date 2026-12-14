@@ -8,3 +8,9 @@ export function referenceKey(draftId, lessonId) {
   }
   return JSON.stringify([draftId, lessonId])
 }
+
+export function targetDrafts(rows, sourceId = null) {
+  return (Array.isArray(rows) ? rows : [])
+    .filter(d => d?.id && d.id !== sourceId && !d.publishedAt && !d.archived && !d.matchedKey)
+    .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')) || a.id.localeCompare(b.id))
+}

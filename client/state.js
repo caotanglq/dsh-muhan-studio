@@ -1463,6 +1463,7 @@ export const matchInsightDetail = (key, articleKey) => insightsMutate('insights/
 export const setInsightDetailTopic = (key, topic) => insightsMutate('insights/detail-topic', { key, topic })
 export const saveInsightExperiment = experiment => insightsMutate('insights/experiment', experiment)
 export const setInsightHook = (key, hook) => insightsMutate('insights/hook', { key, hook })
+export const mutateGrowth = (op, payload) => insightsMutate('insights/growth', { op, payload })
 
 export async function previewInsightRule(ruleId) {
   const range = snap.insightsRange
