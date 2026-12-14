@@ -1,4 +1,5 @@
 // 稿面侧栏「本篇带着什么」卡片的纯函数模型：从复盘视图里挑出和当前稿件有关的尝试、收藏参考、结论和同题材开头。
+import { normalizeReviewTopic, suggestLessons } from '../src/review-growth/references.js'
 import { compareArticle } from './article-score.js'
 
 export const CONTEXT_LESSON_LIMIT = 3
@@ -10,9 +11,10 @@ const dict = value => (value && typeof value === 'object' && !Array.isArray(valu
 // compareArticle 对缺 daily、缺 importedAt 的明细会抛错，先过滤。
 const comparable = item => Boolean(item) && typeof item === 'object' && Array.isArray(item.daily) && typeof item.importedAt === 'string'
 
-export function buildDraftContext({ draftId, insights = null } = {}) {
+export function buildDraftContext({ draftId, insights = null, draftTopic = '' } = {}) {
   if (!draftId) return null
   const details = list(insights?.details)
+  const drafts = list(insights?.drafts)
   const experiments = list(insights?.experiments).filter(item => item && typeof item === 'object' && text(item.action))
   const savedLessons = dict(insights?.savedLessons)
   const draftRefs = dict(insights?.draftReferences)
@@ -72,11 +74,64 @@ export function buildDraftContext({ draftId, insights = null } = {}) {
 
   if (!attempts.length && !lessons.length && !pinnedReferences.length) return null
 
+  const detailTopicByArticleKey = new Map()
+  for (const d of details) {
+    if (d?.articleKey && text(d.topic)) detailTopicByArticleKey.set(d.articleKey, normalizeReviewTopic(d.topic))
+  }
+  const sourceTopicFromAttempt = () => {
+    for (const row of attemptRows) {
+      const src = details.find(d => d?.key === row.sourceKey || (row.sourceArticleKey && d?.articleKey === row.sourceArticleKey))
+      if (src && text(src.topic)) return normalizeReviewTopic(src.topic)
+    }
+    return ''
+  }
+  const resolvedDraftTopic = normalizeReviewTopic(
+    draftTopic
+    || drafts.find(d => d?.id === draftId)?.reviewTopic
+    || sourceTopicFromAttempt(),
+  )
+  const activePart = attemptRows.find(a => text(a.part))?.part
+    || pinnedReferences.find(r => r.part && r.part !== '通用')?.part
+    || ''
+
+  // 同一写法（同 lessonId 或同 methodId）最近结论为 stop 的收藏不再主动建议
+  const stoppedLessonIds = new Set()
+  const seenMethodLatest = new Map()
+  const seenLessonLatest = new Map()
+  for (const exp of experiments) {
+    if (exp.methodId && !seenMethodLatest.has(exp.methodId)) seenMethodLatest.set(exp.methodId, exp.result ?? null)
+    if (exp.lessonId && !seenLessonLatest.has(exp.lessonId)) seenLessonLatest.set(exp.lessonId, exp.result ?? null)
+  }
+  for (const exp of experiments) {
+    if (!exp.lessonId) continue
+    const latest = (exp.methodId ? seenMethodLatest.get(exp.methodId) : undefined) ?? seenLessonLatest.get(exp.lessonId)
+    if (latest === 'stop') stoppedLessonIds.add(exp.lessonId)
+  }
+  const excludedIds = new Set([
+    ...pinnedReferences.map(r => r.id),
+    ...hiddenLessonIds,
+    ...stoppedLessonIds,
+  ])
+  const enrichedLessons = Object.values(savedLessons)
+    .filter(item => item && typeof item === 'object' && text(item.text))
+    .map(item => ({
+      id: item.id,
+      key: item.key ?? '',
+      title: text(item.title),
+      text: text(item.text),
+      part: text(item.part),
+      quote: text(item.quote),
+      savedAt: item.savedAt ?? '',
+      topic: normalizeReviewTopic(item.topic || detailTopicByArticleKey.get(item.key) || ''),
+    }))
+  const suggestedReferences = suggestLessons(enrichedLessons, activePart, resolvedDraftTopic, excludedIds)
+
   return {
     attempts,
     attemptMetaById,
     primaryAttemptId: primaryAttemptId ?? attempts[0]?.id ?? null,
     pinnedReferences,
+    suggestedReferences,
     pickableLessons,
     lessons,
     opening: findOpening(attemptRows, details, draftId),

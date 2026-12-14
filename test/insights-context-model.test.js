@@ -129,3 +129,31 @@ test('Task 5 只有收藏参考也能出卡，主尝试排第一，隐藏项不�
   assert.ok(onlyRef)
   assert.equal(onlyRef.pinnedReferences.length, 1)
 })
+
+test('Task 7 可选的相关参考：同环节同题材优先、去重、排除隐藏与 stop 写法，不按阅读量排序', () => {
+  const insights = {
+    details: [
+      detail('d_tool', { topic: '工具', reads: 10 }),
+      detail('d_life', { topic: '随笔', reads: 99999 }),
+    ],
+    drafts: [{ id: 'a1', reviewTopic: '工具' }],
+    experiments: [
+      { id: 'e_cur', sourceKey: 'd_tool', action: '首段直接给截图', draftId: 'a1', part: '开头', result: null },
+      { id: 'e_stop', sourceKey: 'd_tool', action: '已停用写法', draftId: 'old', lessonId: 'l_stop', methodId: 'm_stop', result: 'stop' },
+    ],
+    savedLessons: {
+      l_pinned: { id: 'l_pinned', key: 'row-d_tool', part: '开头', text: '已手选', quote: 'q0', savedAt: '2026-12-05T00:00:00Z' },
+      l_hidden: { id: 'l_hidden', key: 'row-d_tool', part: '开头', text: '已隐藏', quote: 'qh', savedAt: '2026-12-06T00:00:00Z' },
+      l_stop: { id: 'l_stop', key: 'row-d_tool', part: '开头', text: '已到此为止', quote: 'qs', savedAt: '2026-12-07T00:00:00Z' },
+      l_high_reads_other_topic: { id: 'l_high_reads_other_topic', key: 'row-d_life', part: '开头', text: '高阅读异题材', quote: 'q2', savedAt: '2026-12-09T00:00:00Z' },
+      l_same_topic: { id: 'l_same_topic', key: 'row-d_tool', part: '开头', text: '同题材同环节', quote: 'q1', savedAt: '2026-12-01T00:00:00Z' },
+      l_same_topic_dup: { id: 'l_same_topic_dup', key: 'row-d_tool', part: '开头', text: '同来源重复句', quote: 'q1', savedAt: '2026-12-01T00:00:00Z' },
+    },
+    draftReferences: {
+      '["a1","l_pinned"]': { draftId: 'a1', lessonId: 'l_pinned', state: 'pinned', revision: 1 },
+      '["a1","l_hidden"]': { draftId: 'a1', lessonId: 'l_hidden', state: 'hidden', revision: 1 },
+    },
+  }
+  const ctx = buildDraftContext({ draftId: 'a1', insights, draftTopic: '工具' })
+  assert.deepEqual(ctx.suggestedReferences.map(r => r.id), ['l_same_topic', 'l_high_reads_other_topic'])
+})

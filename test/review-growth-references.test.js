@@ -48,3 +48,19 @@ test('G5 稿面原句与安全带入对话', async () => {
   assert.doesNotMatch(withoutQuote, /216 条消息/)
   assert.equal(normalizeReviewTopic('  工具   实测  '), '工具 实测')
 })
+
+test('G7 可选的相关参考', async () => {
+  const { suggestLessons } = await import('../src/review-growth/references.js')
+  const rows = [
+    { id: 'a', key: 'k1', part: '开头', topic: '工具', text: 'A', quote: 'q1', savedAt: '2026-12-01T00:00:00Z' },
+    { id: 'b', key: 'k2', part: '开头', topic: '职场', text: 'B', quote: 'q2', savedAt: '2026-12-03T00:00:00Z' },
+    { id: 'c', key: 'k3', part: '开头', topic: '工具', text: 'C', quote: 'q3', savedAt: '2026-12-02T00:00:00Z' },
+    { id: 'c_dup', key: 'k3', part: '开头', topic: '工具', text: 'C重复', quote: 'q3', savedAt: '2026-12-01T00:00:00Z' },
+  ]
+  // 排除 a 后：同题材 c 排在更晚保存的异题材 b 前面，且同来源同原句去重
+  assert.deepEqual(suggestLessons(rows, '开头', '工具', new Set(['a'])).map(x => x.id), ['c', 'b'])
+  // 环节未知时返回空
+  assert.deepEqual(suggestLessons(rows, '', '工具', new Set()), [])
+  // 题材未知时仅按环节 + savedAt 降序，最多 2 条
+  assert.deepEqual(suggestLessons(rows, '开头', '', new Set()).map(x => x.id), ['b', 'c'])
+})

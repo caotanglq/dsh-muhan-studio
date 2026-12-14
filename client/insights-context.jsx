@@ -28,11 +28,11 @@ export function InsightsContextCard({ article }) {
   // 复盘数据读不到就不出卡片，不提示加载或错误。
   React.useEffect(() => { if (!getState().insights) void loadInsights() }, [])
   const context = React.useMemo(
-    () => (article.publishedAt ? null : buildDraftContext({ draftId: article.id, insights })),
-    [article.publishedAt, article.id, insights],
+    () => (article.publishedAt ? null : buildDraftContext({ draftId: article.id, insights, draftTopic: article.reviewTopic })),
+    [article.publishedAt, article.id, article.reviewTopic, insights],
   )
   if (!context) return null
-  const { attempts, attemptMetaById = {}, primaryAttemptId = null, pinnedReferences, pickableLessons, lessons, opening } = context
+  const { attempts, attemptMetaById = {}, primaryAttemptId = null, pinnedReferences, suggestedReferences = [], pickableLessons, lessons, opening } = context
   const existingPrimaryAttempt = primaryAttemptId ? attempts.find(item => item.id === primaryAttemptId) : null
   const topicOptions = insights?.topicOptions ?? []
   const topicDirty = topicInput.trim() !== (article.reviewTopic ?? '')
@@ -226,8 +226,29 @@ export function InsightsContextCard({ article }) {
       ) : null}
     </div> : null}
 
-    {lessons.length || opening ? <details className="ws-ctx-more">
-      <summary>更多参考（过往结论与同题材开头）</summary>
+    {suggestedReferences.length || lessons.length || opening ? <details className="ws-ctx-more">
+      <summary>更多参考（相关收藏、过往结论与同题材开头）</summary>
+      {suggestedReferences.length ? (
+        <ul className="ws-ctx-ref-list" aria-label="同环节相关参考">
+          {suggestedReferences.map(ref => (
+            <li key={ref.id} className="ws-ctx-ref-item">
+              <div className="ws-ctx-ref-head">
+                <span className="ws-ctx-part">{ref.part || '通用'}</span>
+                <p className="ws-ctx-action">{ref.text}</p>
+              </div>
+              {ref.quote ? <blockquote className="ws-ctx-quote">{ref.quote}</blockquote> : null}
+              {ref.title ? <span className="ws-muted ws-small">来自《{ref.title}》{ref.topic ? ` · ${ref.topic}` : ''}</span> : null}
+              <div className="ws-ctx-actions">
+                <button type="button" className="ws-link" disabled={pending === 'insights/growth'}
+                  onClick={() => void mutateGrowth('reference.set', { draftId: article.id, lessonId: ref.id, state: 'pinned' })}>带入本篇</button>
+                <button type="button" className="ws-link" onClick={() => seed({ action: ref.text, quote: ref.quote })}>改稿时带上</button>
+                <button type="button" className="ws-link" disabled={pending === 'insights/growth'}
+                  onClick={() => void mutateGrowth('reference.set', { draftId: article.id, lessonId: ref.id, state: 'hidden' })}>本篇隐藏</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <div className="ws-pp-ctx-grid">
         {lessons.map(item => <React.Fragment key={item.id}>
           <span className="ws-pp-ctx-label">{EXPERIMENT_RESULTS[item.result]}</span>

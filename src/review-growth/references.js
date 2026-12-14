@@ -32,3 +32,28 @@ export function composeReviewSeed({ action = '', quote = '', includeQuote = true
   const refLine = `参考写法原句：「${cleanQuote}」（仅参考表达方式，沿用本篇真实事实和口吻，不得搬用原句里的数字或案例）`
   return head ? `${head}\n${refLine}` : refLine
 }
+
+export function suggestLessons(rows, part, topic = '', excluded = new Set()) {
+  const cleanPart = typeof part === 'string' ? part.trim() : ''
+  if (!cleanPart || cleanPart === '通用') return []
+  const cleanTopic = normalizeReviewTopic(topic)
+  const blocked = excluded instanceof Set ? excluded : new Set(excluded ?? [])
+  const match = x => Number(Boolean(cleanTopic) && normalizeReviewTopic(x?.topic) === cleanTopic)
+  const sorted = (Array.isArray(rows) ? rows : [])
+    .filter(x => x && typeof x === 'object' && x.id && x.part === cleanPart && !blocked.has(x.id))
+    .sort((a, b) => (
+      match(b) - match(a)
+      || String(b.savedAt ?? '').localeCompare(String(a.savedAt ?? ''))
+      || String(a.id).localeCompare(String(b.id))
+    ))
+  const seen = new Set()
+  const out = []
+  for (const item of sorted) {
+    const dedupeKey = JSON.stringify([String(item.key ?? ''), String(item.quote || item.text || '').trim()])
+    if (seen.has(dedupeKey)) continue
+    seen.add(dedupeKey)
+    out.push(item)
+    if (out.length >= 2) break
+  }
+  return out
+}

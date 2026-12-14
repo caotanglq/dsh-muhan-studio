@@ -326,7 +326,7 @@ export async function reviewLessons(deps, body) {
         }
       }
     } else if (added && !lessons[added.id]) {
-      current.lessons = { [added.id]: added, ...lessons }
+      current.lessons = { [added.id]: { ...added, savedAt: new Date().toISOString() }, ...lessons }
     }
   })
   return Object.values((await insightsStore.read()).lessons ?? {})
