@@ -2451,13 +2451,25 @@ export async function route(deps, req, res) {
         await deps.insightsStore.update(state => {
           const dict = state.reviewEvidence ??= {}
           const existing = Object.hasOwn(dict, resolved.id) ? dict[resolved.id] : null
+          const nextLabel = label || existing?.label || ''
+          const nextSide = side
+          const prevHistory = Array.isArray(existing?.groupingHistory) ? existing.groupingHistory : []
+          const groupingChanged = Boolean(
+            existing && (nextLabel !== (existing.label ?? '') || nextSide !== (existing.side ?? 'support')),
+          )
+          const groupingHistory = groupingChanged
+            ? [...prevHistory, { label: existing.label ?? '', side: existing.side ?? 'support' }].slice(-10)
+            : prevHistory
           dict[resolved.id] = {
+            ...(existing ?? {}),
             ...resolved,
-            label: label || existing?.label || '',
-            side,
+            label: nextLabel,
+            side: nextSide,
+            ...(groupingHistory.length ? { groupingHistory } : {}),
             createdAt: existing?.createdAt ?? new Date().toISOString(),
             revision: (existing?.revision ?? 0) + 1,
           }
+          if (!groupingHistory.length) delete dict[resolved.id].groupingHistory
         })
         return json(res, 200, await insightsView(deps, body.range))
       }

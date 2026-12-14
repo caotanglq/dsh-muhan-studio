@@ -1599,11 +1599,33 @@ test('Task 13 本机跨篇候选去重、textStale vs dataStale 区分、evidenc
   assert.equal(updatedEv.label, '拆分后的新标签')
   assert.equal(updatedEv.side, 'exception')
   assert.equal(updatedEv.groupingHistory.length, 1)
+
+  // 再次通过 evidence.keep 保留同一批注（换标签或原样保留）不得清空 groupingHistory，变更时也应可撤销
+  const rekeptView = await insRequest(deps, 'insights/growth', {
+    post: {
+      op: 'evidence.keep',
+      payload: {
+        articleKey: art0.key,
+        version: openingCand.reportVersion,
+        noteIndex: openingCand.noteIndex,
+        label: '再次保留改组',
+        side: 'support',
+      },
+    },
+  })
+  const rekeptEv = rekeptView.reviewEvidence[ev.id]
+  assert.equal(rekeptEv.label, '再次保留改组')
+  assert.equal(rekeptEv.groupingHistory.length, 2)
   await assert.rejects(insRequest(deps, 'insights/growth', {
-    post: { op: 'evidence.undo', payload: { id: ev.id, expectedRevision: ev.revision } },
-  }), { status: 409 })
-  const undoneEvView = await insRequest(deps, 'insights/growth', {
     post: { op: 'evidence.undo', payload: { id: ev.id, expectedRevision: updatedEv.revision } },
+  }), { status: 409 })
+  const undo1 = await insRequest(deps, 'insights/growth', {
+    post: { op: 'evidence.undo', payload: { id: ev.id, expectedRevision: rekeptEv.revision } },
+  })
+  assert.equal(undo1.reviewEvidence[ev.id].label, '拆分后的新标签')
+  assert.equal(undo1.reviewEvidence[ev.id].side, 'exception')
+  const undoneEvView = await insRequest(deps, 'insights/growth', {
+    post: { op: 'evidence.undo', payload: { id: ev.id, expectedRevision: undo1.reviewEvidence[ev.id].revision } },
   })
   const undoneEv = undoneEvView.reviewEvidence[ev.id]
   assert.equal(undoneEv.label, '首段直接给实测数字')

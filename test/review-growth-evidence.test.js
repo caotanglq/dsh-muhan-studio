@@ -114,35 +114,21 @@ test('4A 回归：不跨记录比 revision、当前记录冲突排除整个目�
   assert.equal(m1.stopCount, 1)
   assert.equal(m1.records[0].experimentId, 'e_new')
 
-  // 1b) 若明确指定 primaryAttemptByDraft 指向某条记录，优先采信当前主尝试指针
-  const resPrimary = summarizeMethodEvidence({
-    articles,
-    primaryAttemptByDraft: { d1: 'e_old' },
-    experiments: [
-      { id: 'e_new', methodId: 'm1', action: '先放截图', draftId: 'd1', adoption: 'used', result: 'stop', activeDecisionId: 'dec_new', revision: 1 },
-      { id: 'e_old', methodId: 'm1', action: '先放截图', draftId: 'd1', adoption: 'used', result: 'repeat', activeDecisionId: 'dec_old', revision: 2 },
-    ],
-    reviewDecisions: {
-      dec_old: { id: 'dec_old', experimentId: 'e_old', result: 'repeat', basis: 'self', decidedAt: '2026-12-02T00:00:00Z' },
-      dec_new: { id: 'dec_new', experimentId: 'e_new', result: 'stop', basis: 'data', decidedAt: '2026-12-10T00:00:00Z' },
-    },
-  })
-  assert.equal(resPrimary.methods[0].records[0].experimentId, 'e_old')
-
-  // 1c) 当前记录有 decisionConflict，旧记录正常：必须排除整个目标稿，绝不回退到旧记录继续计数
+  // 1b) 即使旧记录曾是稿面主尝试，较新记录存在 decisionConflict 时仍按时间选较新记录并排除整个目标稿
   const resConflict = summarizeMethodEvidence({
     articles,
     experiments: [
-      { id: 'e_cur_conflict', methodId: 'm_cf', action: '短开头', draftId: 'd2', adoption: 'used', result: 'repeat', decisionConflict: true, activeDecisionId: 'dec_cf', revision: 1 },
       { id: 'e_old_ok', methodId: 'm_cf', action: '短开头', draftId: 'd2', adoption: 'used', result: 'repeat', decisionConflict: false, activeDecisionId: 'dec_ok', revision: 8 },
+      { id: 'e_cur_conflict', methodId: 'm_cf', action: '短开头', draftId: 'd2', adoption: 'used', result: 'stop', decisionConflict: true, activeDecisionId: 'dec_cf', revision: 1 },
     ],
     reviewDecisions: {
-      dec_cf: { id: 'dec_cf', experimentId: 'e_cur_conflict', result: 'repeat', decidedAt: '2026-12-12T00:00:00Z' },
       dec_ok: { id: 'dec_ok', experimentId: 'e_old_ok', result: 'repeat', decidedAt: '2026-12-06T00:00:00Z' },
+      dec_cf: { id: 'dec_cf', experimentId: 'e_cur_conflict', result: 'stop', decidedAt: '2026-12-12T00:00:00Z' },
     },
   })
   const mCf = resConflict.methods.find(m => m.methodId === 'm_cf')
   assert.equal(mCf.counts.used, 0)
+  assert.equal(mCf.counts.repeat, 0)
   assert.equal(mCf.excludedConflict, 1)
 
   // 2) 同一草稿绑定两篇不同发表记录：不静默取第一篇，直接排除并暴露 ambiguousDrafts

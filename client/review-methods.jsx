@@ -71,6 +71,7 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
     [reviewEvidence],
   )
   const customRangeInvalid = Boolean(windowMode === 'custom' && customFrom && customTo && customFrom > customTo)
+  const customRangePending = Boolean(windowMode === 'custom' && (!customFrom || !customTo || customFrom > customTo))
   const rangeOverride = React.useMemo(() => {
     if (windowMode === 'all') return { from: '0000-01-01', to: '9999-12-31' }
     if (windowMode === 'custom' && customFrom && customTo && customFrom <= customTo) {
@@ -80,25 +81,28 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   }, [windowMode, customFrom, customTo])
 
   const methodSum = React.useMemo(
-    () => summarizeMethodEvidence({
-      experiments: insights?.experiments ?? [],
-      reviewDecisions: insights?.reviewDecisions ?? {},
-      primaryAttemptByDraft: insights?.primaryAttemptByDraft ?? {},
-      articles: insights?.articles ?? [],
-      details: insights?.details ?? [],
-      drafts: insights?.drafts ?? [],
-      range: rangeOverride,
-      topic: topicFilter,
-    }),
-    [insights, rangeOverride, topicFilter],
+    () => (customRangePending
+      ? { window: null, topic: topicFilter, methods: [], ambiguousDrafts: [] }
+      : summarizeMethodEvidence({
+        experiments: insights?.experiments ?? [],
+        reviewDecisions: insights?.reviewDecisions ?? {},
+        articles: insights?.articles ?? [],
+        details: insights?.details ?? [],
+        drafts: insights?.drafts ?? [],
+        range: rangeOverride,
+        topic: topicFilter,
+      })),
+    [insights, customRangePending, rangeOverride, topicFilter],
   )
   const noteSum = React.useMemo(
-    () => summarizeNoteEvidence({
-      reviewEvidence,
-      range: rangeOverride,
-      topic: topicFilter,
-    }),
-    [reviewEvidence, rangeOverride, topicFilter],
+    () => (customRangePending
+      ? { window: null, topic: topicFilter, patterns: [] }
+      : summarizeNoteEvidence({
+        reviewEvidence,
+        range: rangeOverride,
+        topic: topicFilter,
+      })),
+    [reviewEvidence, customRangePending, rangeOverride, topicFilter],
   )
 
   const invalidatePendingFetch = React.useCallback(() => {
@@ -144,6 +148,7 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
 
   // 按文章归组本机候选（四步：选文 -> 确认短句 -> 手动归组 -> 核对例外）
   const candArticles = React.useMemo(() => {
+    if (customRangePending) return []
     const map = new Map()
     for (const c of candData?.candidates ?? []) {
       if (topicFilter && String(c.topic ?? '').trim() !== topicFilter) continue
@@ -161,7 +166,7 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
       map.get(c.articleKey).notes.push(c)
     }
     return [...map.values()].sort((a, b) => String(b.publishedAt ?? '').localeCompare(String(a.publishedAt ?? '')))
-  }, [candData, topicFilter, windowMode, activeWindow])
+  }, [candData, customRangePending, topicFilter, windowMode, activeWindow])
 
   const visibleNotes = React.useMemo(
     () => candArticles.filter(a => selectedArticles.has(a.articleKey)).flatMap(a => a.notes),
@@ -267,7 +272,9 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
         </div>
       </div>
       {customRangeInvalid ? (
-        <p className="ws-muted ws-small" role="alert">开始日期不能晚于结束日期，请重新选择自定义范围。</p>
+        <p className="ws-muted ws-small" role="alert">开始日期不能晚于结束日期，请重新选择自定义范围（当前已暂停统计）。</p>
+      ) : customRangePending ? (
+        <p className="ws-muted ws-small" role="status">请选择完整的起止日期后再查看该范围的统计与候选。</p>
       ) : null}
       {methodSum.ambiguousDrafts?.length ? (
         <p className="ws-muted ws-small" role="status">

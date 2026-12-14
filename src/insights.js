@@ -426,7 +426,6 @@ export function buildInsights(state, drafts, range = 'all') {
   const methodSummary = summarizeMethodEvidence({
     experiments,
     reviewDecisions,
-    primaryAttemptByDraft,
     articles: allRows,
     details,
     drafts: draftsList,

@@ -84,7 +84,6 @@ function inDateRange(day, range) {
 export function summarizeMethodEvidence({
   experiments = [],
   reviewDecisions = {},
-  primaryAttemptByDraft = {},
   articles = [],
   details = [],
   drafts = [],
@@ -129,7 +128,6 @@ export function summarizeMethodEvidence({
   }
   const draftById = new Map((Array.isArray(drafts) ? drafts : []).map(d => [d?.id, d]))
   const decisions = reviewDecisions && typeof reviewDecisions === 'object' ? reviewDecisions : {}
-  const primaries = primaryAttemptByDraft && typeof primaryAttemptByDraft === 'object' ? primaryAttemptByDraft : {}
 
   const allPublishedDates = [
     ...[...articleByKey.values()].map(a => a.publishedAt),
@@ -194,16 +192,14 @@ export function summarizeMethodEvidence({
       basis: activeDec?.basis ?? (exp.result ? 'self' : null),
       reason: activeDec?.reason ?? '',
       conflict: Boolean(exp.decisionConflict),
-      isPrimary: primaries[exp.draftId] === exp.id,
       activityAt,
       orderIndex: index,
     })
   })
 
-  // 同一目标发表稿内选择当前记录：优先明确主尝试指针，其次按判断/更新时间降序，最后按创建列表顺序（绝不跨记录比较单条 revision）。
+  // 同一目标发表稿内选择证据当前记录：严格按判断/更新时间降序，再按创建顺序（不混用稿面主尝试指针，也不跨记录比单条 revision）。
   const pickCurrentRecord = rows => [...rows].sort((a, b) => (
-    Number(b.isPrimary) - Number(a.isPrimary)
-    || b.activityAt.localeCompare(a.activityAt)
+    b.activityAt.localeCompare(a.activityAt)
     || a.orderIndex - b.orderIndex
   ))[0]
 

@@ -2546,24 +2546,38 @@ const CHAT_QUICK_PROMPTS = [
   { label: '提炼金句', prompt: '在核心论证处提炼 2～3 句更有记忆点的短句，不要生硬说教。' },
 ]
 
-// 未发送指令只保留到本次会话结束，不写入文章或本地持久存储。
+// 未发送指令与待记用的个人准则均按稿件 ID 保留到本次会话结束，不写入文章或本地持久存储。
 const chatInputs = new Map()
+const chatPendingPrinciples = new Map()
+
+function snapshotPendingPrinciples(draftId) {
+  const set = chatPendingPrinciples.get(draftId)
+  return set && set.size ? [...set] : []
+}
+
+function commitPendingPrinciples(draftId, sentIds) {
+  if (!sentIds.length) return
+  const set = chatPendingPrinciples.get(draftId)
+  if (set) {
+    for (const id of sentIds) set.delete(id)
+    if (!set.size) chatPendingPrinciples.delete(draftId)
+  }
+  for (const id of sentIds) void mutateGrowth('principle.markUsed', { id })
+}
 
 function ChatPane({ article }) {
   const [text, setText] = React.useState(() => chatInputs.get(article.id) ?? '')
   const [pendingSeed, setPendingSeed] = React.useState(null)
   const [includeSeedQuote, setIncludeSeedQuote] = React.useState(true)
-  const pendingPrincipleIdsRef = React.useRef(new Set())
   React.useLayoutEffect(() => {
     if (text) chatInputs.set(article.id, text)
     else {
       chatInputs.delete(article.id)
-      pendingPrincipleIdsRef.current.clear()
+      chatPendingPrinciples.delete(article.id)
     }
   }, [article.id, text])
   React.useEffect(() => {
     setPendingSeed(prev => (prev && prev.draftId !== article.id ? null : prev))
-    pendingPrincipleIdsRef.current.clear()
   }, [article.id])
   const seed = useStudio(s => s.chatDraftSeed)
   const hasDirectModel = useStudio(s => Boolean(s.data?.model))
@@ -2577,16 +2591,21 @@ function ChatPane({ article }) {
   const sendToAntigravity = async rawMessage => {
     const message = String(rawMessage ?? '').trim()
     if (!message) return false
+    const draftId = article.id
+    const sentPrinciples = snapshotPendingPrinciples(draftId)
     const res = await dispatchAntigravityCollab({
       task: 'chat',
       label: '对话改稿',
-      articleId: article.id,
+      articleId: draftId,
       params: { message },
       summary: `把本次改稿要求交给 Antigravity 对话执行（免费使用你的订阅套餐模型），改完后自动写回正文并支持撤销。`,
     })
-    if (res?.ok && chatInputs.get(article.id) === text) {
-      chatInputs.delete(article.id)
-      setText('')
+    if (res?.ok) {
+      commitPendingPrinciples(draftId, sentPrinciples)
+      if (chatInputs.get(draftId) === text) {
+        chatInputs.delete(draftId)
+        setText('')
+      }
     }
     return Boolean(res?.ok)
   }
@@ -2610,16 +2629,14 @@ function ChatPane({ article }) {
       el.setSelectionRange(el.value.length, el.value.length)
     })
   }, [seed, article.id])
-  const flushMarkedPrinciples = () => {
-    const ids = [...pendingPrincipleIdsRef.current]
-    pendingPrincipleIdsRef.current.clear()
-    for (const id of ids) void mutateGrowth('principle.markUsed', { id })
-  }
   const applyPendingSeed = choice => {
     if (!pendingSeed) return
     const composed = composeReviewSeed({ action: pendingSeed.action, quote: pendingSeed.quote, includeQuote: includeSeedQuote })
     if (choice === 'append' && composed) {
-      if (pendingSeed.principleId) pendingPrincipleIdsRef.current.add(pendingSeed.principleId)
+      if (pendingSeed.principleId) {
+        if (!chatPendingPrinciples.has(article.id)) chatPendingPrinciples.set(article.id, new Set())
+        chatPendingPrinciples.get(article.id).add(pendingSeed.principleId)
+      }
       setText(prev => seedText(prev, composed, 'append'))
       requestAnimationFrame(() => {
         const el = inputRef.current
@@ -2635,14 +2652,15 @@ function ChatPane({ article }) {
     const message = text.trim()
     if (!message || busy) return
     if (isAntigravity && !hasDirectModel) {
-      const ok = await sendToAntigravity(message)
-      if (ok) flushMarkedPrinciples()
+      await sendToAntigravity(message)
       return
     }
+    const draftId = article.id
+    const sentPrinciples = snapshotPendingPrinciples(draftId)
     if (await act('chat', { message })) {
-      flushMarkedPrinciples()
-      if (chatInputs.get(article.id) === text) {
-        chatInputs.delete(article.id)
+      commitPendingPrinciples(draftId, sentPrinciples)
+      if (chatInputs.get(draftId) === text) {
+        chatInputs.delete(draftId)
         setText('')
       }
     }
