@@ -84,3 +84,18 @@ export function isDecisionStale(decision, { currentPair = null, sourceWindow = n
   if (decision.targetWindow && !sameWindow(decision.targetWindow, targetWindow)) return true
   return false
 }
+
+export function retryPlan(x) {
+  if (!x || typeof x !== 'object' || !x.id) throw new TypeError('缺少要再试的写作尝试')
+  return {
+    methodId: x.methodId ?? x.id,
+    previousExperimentId: x.id,
+    action: x.action ?? '',
+    primaryMetric: x.primaryMetric ?? null,
+    part: x.part ?? '',
+    draftId: null,
+    adoption: 'pending',
+    actual: '',
+    result: null,
+  }
+}

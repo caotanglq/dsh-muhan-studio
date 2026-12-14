@@ -2,6 +2,8 @@
 // 只渲染导出里真有的指标；单篇阅读是导出窗口内的合计。显示名都由数据层算好，这里不引服务端模块。
 import React from 'react'
 import { PRIMARY_METRIC_LABELS, PRIMARY_METRICS } from '../src/review-growth/attempts.js'
+import { formatMetricDelta, missingWeekDates } from '../src/review-growth/comparison.js'
+import { retryPlan } from '../src/review-growth/decisions.js'
 import { compareArticle, diagnoseArticle } from './article-score.js'
 import { applyInsightRule, closeInsightRule, importInsights, loadInsights, matchInsightDetail, mutateGrowth, previewInsightRule, saveInsightExperiment, setInsightDetailTopic, setState, useStudio } from './state.js'
 import { AnimatedNumber, SlidingTabs, scrollBehavior, useDialogClose } from './motion.jsx'
@@ -158,7 +160,9 @@ function RuleDialog({ preview, pending }) {
 
 const RANGES = [['7', '近 7 天'], ['30', '近 30 天'], ['all', '全部']]
 
-function ExperimentCard({ experiment, source, details, drafts, experiments = [], primaryAttemptByDraft = {}, pending, onSaved, reveal, initialAction, initialMetric = null }) {
+const OTHER_CHANGE_OPTIONS = ['题材不同', '推送位置不同', '篇幅变化', '同时改了标题']
+
+function ExperimentCard({ experiment, source, details, drafts, experiments = [], primaryAttemptByDraft = {}, reviewDecisions = {}, pending, onSaved, reveal, initialAction, initialMetric = null }) {
   const [action, setAction] = React.useState(experiment ? experiment.action ?? '' : initialAction ?? '')
   const [draftId, setDraftId] = React.useState(experiment?.draftId ?? '')
   const [primaryMetric, setPrimaryMetric] = React.useState(experiment ? (experiment.primaryMetric ?? '') : (initialMetric ?? ''))
@@ -171,7 +175,18 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
   const [saved, setSaved] = React.useState(false)
   const [editingActual, setEditingActual] = React.useState(false)
   const [actualText, setActualText] = React.useState(experiment?.actual ?? '')
+  const [decResult, setDecResult] = React.useState('repeat')
+  const [decReason, setDecReason] = React.useState('')
+  const [decBasis, setDecBasis] = React.useState('auto')
+  const [otherChanges, setOtherChanges] = React.useState([])
+  const [showLiveOnStale, setShowLiveOnStale] = React.useState(false)
+  const [retryDraft, setRetryDraft] = React.useState(null)
+  const [retryBaseline, setRetryBaseline] = React.useState('original')
+  const [retryTargetId, setRetryTargetId] = React.useState('')
+  const [retryAction, setRetryAction] = React.useState('')
   const requestIdRef = React.useRef(!experiment ? `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}` : null)
+  const decReqIdRef = React.useRef(`dec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`)
+  const retryReqIdRef = React.useRef(null)
   const cardRef = React.useRef(null)
   const actionRef = React.useRef(null)
   React.useEffect(() => {
@@ -189,7 +204,9 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
     })
     return () => cancelAnimationFrame(frame)
   }, [experiment?.id, reveal])
-  const { savedDraft, sourceWindow, next, status } = experimentProgress({ experiment, draftId, source, details, drafts })
+  const progress = experimentProgress({ experiment, draftId, source, details, drafts })
+  const { savedDraft, sourceWindow, next, status, targetDetail, ambiguousTargets, comparisons, comparable } = progress
+  const activeDecision = experiment?.activeDecisionId ? reviewDecisions[experiment.activeDecisionId] ?? null : null
   const clean = action.trim()
   const primaryChanged = Boolean(sameDraftExistingPrimary && setPrimary)
   const dirty = clean !== experiment?.action
@@ -222,8 +239,96 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
     })
     if (ok) setEditingActual(false)
   }
+  const toggleOtherChange = label => setOtherChanges(prev => (
+    prev.includes(label) ? prev.filter(item => item !== label) : [...prev, label]
+  ))
+  const submitDecision = async event => {
+    event.preventDefault()
+    const effectiveBasis = decBasis === 'self' || !comparable || !experiment?.primaryMetric ? 'self' : 'data'
+    const ok = await mutateGrowth('decision.save', {
+      experimentId: experiment.id,
+      result: decResult,
+      reason: decReason,
+      basis: effectiveBasis,
+      otherChanges,
+      expectedRevision: experiment.revision ?? 0,
+      previousId: experiment.activeDecisionId ?? null,
+      requestId: decReqIdRef.current,
+      expectedPrimaryMetric: experiment.primaryMetric ?? null,
+      expectedSourceVersion: progress.source?.importedAt ?? null,
+      expectedTargetVersion: targetDetail?.importedAt ?? null,
+    })
+    if (ok) {
+      setDecReason('')
+      setOtherChanges([])
+      setShowLiveOnStale(false)
+      decReqIdRef.current = `dec_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    }
+  }
+  const reopenDecision = async () => {
+    await mutateGrowth('decision.reopen', {
+      experimentId: experiment.id,
+      expectedRevision: experiment.revision ?? 0,
+    })
+  }
+  const openRetry = () => {
+    const plan = retryPlan(experiment)
+    setRetryDraft(plan)
+    setRetryAction(plan.action)
+    setRetryBaseline('original')
+    setRetryTargetId('')
+    retryReqIdRef.current = `retry_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  }
+  const submitRetry = async event => {
+    event.preventDefault()
+    if (!retryDraft || !retryAction.trim() || !retryTargetId) return
+    const usePrevTarget = retryBaseline === 'previousTarget' && next?.detail
+    const ok = await saveInsightExperiment({
+      requestId: retryReqIdRef.current ?? undefined,
+      previousExperimentId: retryDraft.previousExperimentId,
+      sourceKey: usePrevTarget ? next.detail.key : (progress.source?.key ?? experiment.sourceKey ?? undefined),
+      sourceArticleKey: usePrevTarget ? undefined : (experiment.sourceArticleKey ?? undefined),
+      part: retryDraft.part || undefined,
+      action: retryAction.trim(),
+      primaryMetric: retryDraft.primaryMetric ?? null,
+      draftId: retryTargetId,
+    })
+    if (ok) {
+      setRetryDraft(null)
+      retryReqIdRef.current = null
+    }
+  }
   const ratio = value => value == null ? '—' : `${(value * 100).toFixed(2)}%`
-  const signed = value => `${value > 0 ? '+' : value < 0 ? '−' : ''}${fmt(Math.abs(value))}`
+  const missInfo = missingWeekDates(progress.source, targetDetail)
+  const retryDraftOptions = drafts.filter(d => d && !d.publishedAt && !d.archived && !d.matchedKey && d.id !== experiment?.draftId && d.id !== source?.draftId)
+  const displaySourceWin = activeDecision?.stale && !showLiveOnStale && activeDecision.sourceWindow
+    ? activeDecision.sourceWindow
+    : sourceWindow
+  const displayTargetWin = activeDecision?.stale && !showLiveOnStale && activeDecision.targetWindow
+    ? activeDecision.targetWindow
+    : next?.score ?? null
+  const comparisonRows = displaySourceWin && displayTargetWin
+    ? [
+      {
+        id: 'reads7',
+        label: `首七天阅读${experiment?.primaryMetric === 'reads7' ? ' · 主要' : ' · 背景'}`,
+        before: fmt(displaySourceWin.reads),
+        after: fmt(displayTargetWin.reads),
+        delta: formatMetricDelta('reads7', displayTargetWin.reads - displaySourceWin.reads),
+        isPrimary: experiment?.primaryMetric === 'reads7',
+      },
+      {
+        id: 'shareRate',
+        label: `分享比例${experiment?.primaryMetric === 'shareRate' ? ' · 主要' : ' · 辅助'}`,
+        before: ratio(displaySourceWin.shareRate),
+        after: ratio(displayTargetWin.shareRate),
+        delta: displaySourceWin.shareRate == null || displayTargetWin.shareRate == null
+          ? '—'
+          : formatMetricDelta('shareRate', displayTargetWin.shareRate - displaySourceWin.shareRate),
+        isPrimary: experiment?.primaryMetric === 'shareRate',
+      },
+    ].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary))
+    : []
   return <div className="ws-ins-experiment" ref={cardRef} tabIndex={-1}>
     {experiment ? <div className="ws-ins-block-head"><strong>已记录的尝试</strong><span className="ws-ins-highlight-label">{status}</span></div>
       : <p className="ws-muted ws-small">先记下一个具体改法。关联新稿并补齐两篇的单篇明细后，可对比首周阅读与分享。</p>}
@@ -299,24 +404,141 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
       </div>
     ) : null}
     {experiment && !dirty ? <>
-      {sourceWindow && next ? <>
-        <p className="ws-muted ws-small">两篇都按发表后 7 天比较（含发表当天）。分享比例为分享日累计 ÷ 阅读日累计。</p>
-        <table><thead><tr><th scope="col">指标</th><th scope="col">原稿</th><th scope="col">新稿</th><th scope="col">变化</th></tr></thead>
-          <tbody>
-            <tr><th scope="row">阅读日累计</th><td>{fmt(sourceWindow.reads)}</td><td>{fmt(next.score.reads)}</td><td>{signed(next.score.reads - sourceWindow.reads)}</td></tr>
-            <tr><th scope="row">分享比例</th><td>{ratio(sourceWindow.shareRate)}</td><td>{ratio(next.score.shareRate)}</td>
-              <td>{sourceWindow.shareRate == null || next.score.shareRate == null ? '—' : `${signed(Number(((next.score.shareRate - sourceWindow.shareRate) * 100).toFixed(2)))} 个百分点`}</td></tr>
-          </tbody></table>
-        <label>你的结论 <select disabled={Boolean(pending)} value={experiment.result ?? ''} onChange={event => void save(event.target.value || null)}>
-          <option value="">待记录</option>
-          {Object.entries(EXPERIMENT_RESULTS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-        </select></label>
-      </> : <p className="ws-muted ws-small">{!savedDraft ? '等待关联下一篇稿件。' : !sourceWindow ? '原稿还缺完整的前 7 天阅读数据。' : '等待新稿发布并导入单篇明细。明细需关联趋势卡片，趋势卡片需关联对应稿件。'}</p>}
+      <div className="ws-ins-decision-box">
+        <div className="ws-ins-plan-summary">
+          <p className="ws-small"><strong>计划改法：</strong>{experiment.action}</p>
+          {experiment.adoption === 'used' ? (
+            <p className="ws-small"><strong>实际改动：</strong>{experiment.actual || '按原计划执行'}</p>
+          ) : null}
+          {experiment.primaryMetric ? (
+            <p className="ws-muted ws-small">主观察指标：{PRIMARY_METRIC_LABELS[experiment.primaryMetric] ?? experiment.primaryMetric}</p>
+          ) : null}
+        </div>
+        {comparisonRows.length ? <>
+          <p className="ws-muted ws-small">
+            两篇均按发表日及其后 6 个自然日比较（首七天同口径）。分享比例为分享日累计 ÷ 阅读日累计。单篇变化仅作对照参考，不直接等同于因果。
+          </p>
+          <table className="ws-ins-compare-table">
+            <thead><tr><th scope="col">指标</th><th scope="col">原稿</th><th scope="col">新稿</th><th scope="col">变化</th></tr></thead>
+            <tbody>
+              {comparisonRows.map(row => (
+                <tr key={row.id} className={row.isPrimary ? 'is-primary' : ''}>
+                  <th scope="row">{row.label}</th>
+                  <td data-label="原稿">{row.before}</td>
+                  <td data-label="新稿">{row.after}</td>
+                  <td data-label="变化">{row.delta}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {experiment.primaryMetric && !['reads7', 'shareRate'].includes(experiment.primaryMetric) ? (
+            <p className="ws-muted ws-small">主指标「{PRIMARY_METRIC_LABELS[experiment.primaryMetric]}」按单篇明细汇总口径，当前仅展示首七天阅读与分享作为背景参考；可结合正文记录作者自评。</p>
+          ) : null}
+        </> : (
+          <p className="ws-muted ws-small">
+            {!savedDraft
+              ? (experiment.draftId ? '原关联稿已删除，请重新关联。' : '等待关联下一篇稿件。')
+              : ambiguousTargets.length
+                ? `同一稿件匹配到 ${ambiguousTargets.length} 份不同发表明细，请先在单篇明细中确认唯一关联。`
+                : (missInfo.reason ? `暂不能做首七天同口径对照：${missInfo.reason}。` : '等待新稿发表并补齐首七天单篇明细。')}
+          </p>
+        )}
+
+        {experiment.decisionConflict ? (
+          <p className="ws-muted ws-small" role="alert">检测到双端分别保存了不同判断，请先点击「重新打开判断」确认最终采用哪一条。</p>
+        ) : null}
+
+        {experiment.result ? (
+          <div className="ws-ins-decision-frozen">
+            <div className="ws-ins-block-head">
+              <strong>作者判断：{EXPERIMENT_RESULTS[experiment.result] ?? experiment.result}</strong>
+              <span className="ws-muted ws-small">{activeDecision?.basis === 'data' ? '依据首七天同口径数据' : '作者自评'}</span>
+            </div>
+            {activeDecision?.reason ? <p className="ws-small">{activeDecision.reason}</p> : null}
+            {activeDecision?.otherChanges?.length ? (
+              <p className="ws-muted ws-small">其他同时变化：{activeDecision.otherChanges.join('、')}</p>
+            ) : null}
+            {activeDecision?.stale ? (
+              <div className="ws-review-diag-actions">
+                <span className="ws-muted ws-small">数据已更新，当前显示{showLiveOnStale ? '最新数据' : '判断时冻结快照'}</span>
+                <button type="button" className="ws-link" onClick={() => setShowLiveOnStale(v => !v)}>
+                  {showLiveOnStale ? '切回判断时快照' : '查看最新数值'}
+                </button>
+              </div>
+            ) : null}
+            <div className="ws-review-diag-actions">
+              <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void reopenDecision()}>重新打开判断</button>
+              {experiment.result === 'repeat' && !retryDraft ? (
+                <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={openRetry}>再试一次</button>
+              ) : null}
+            </div>
+            {retryDraft ? (
+              <form className="ws-ins-retry-draft" onSubmit={submitRetry}>
+                <strong>发起下一次尝试（确认后才保存）</strong>
+                <label>沿用的改法
+                  <textarea rows={2} maxLength={300} required value={retryAction} onChange={e => setRetryAction(e.target.value)} />
+                </label>
+                <fieldset className="ws-ins-primary-choice">
+                  <legend className="ws-muted ws-small">选择对照基线（必选）</legend>
+                  <label><input type="radio" name={`retry-base-${experiment.id}`} checked={retryBaseline === 'original'} onChange={() => setRetryBaseline('original')} /> 沿用原始基线稿</label>
+                  {next?.detail ? (
+                    <label><input type="radio" name={`retry-base-${experiment.id}`} checked={retryBaseline === 'previousTarget'} onChange={() => setRetryBaseline('previousTarget')} /> 以上一篇新稿《{next.detail.title}》为新基线</label>
+                  ) : null}
+                </fieldset>
+                <label>选择新的目标稿件（必选）
+                  <select required value={retryTargetId} onChange={e => setRetryTargetId(e.target.value)}>
+                    <option value="">请选择一篇未发表新稿…</option>
+                    {retryDraftOptions.map(d => <option key={d.id} value={d.id}>{d.title}</option>)}
+                  </select>
+                </label>
+                <div className="ws-review-diag-actions">
+                  <button type="submit" className="ws-review-btn" disabled={Boolean(pending) || !retryAction.trim() || !retryTargetId}>确认发起再试</button>
+                  <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => { setRetryDraft(null); retryReqIdRef.current = null }}>取消</button>
+                </div>
+              </form>
+            ) : null}
+          </div>
+        ) : experiment.adoption === 'used' ? (
+          <form className="ws-ins-decision-form" onSubmit={submitDecision}>
+            <div className="ws-ins-block-head">
+              <strong>记录本次判断</strong>
+              <span className="ws-muted ws-small">
+                {comparable && experiment.primaryMetric ? '支持首七天数据冻结或作者自评' : '当前仅保存为作者自评，不伪造数据差值'}
+              </span>
+            </div>
+            <div className="ws-review-diag-actions" role="radiogroup" aria-label="判断结论">
+              {Object.entries(EXPERIMENT_RESULTS).map(([id, label]) => (
+                <label key={id} className="ws-small">
+                  <input type="radio" name={`dec-${experiment.id}`} checked={decResult === id} onChange={() => setDecResult(id)} /> {label}
+                </label>
+              ))}
+            </div>
+            <div className="ws-ins-other-changes">
+              <span className="ws-muted ws-small">其他同时变动（可选）：</span>
+              {OTHER_CHANGE_OPTIONS.map(opt => (
+                <label key={opt} className="ws-small">
+                  <input type="checkbox" checked={otherChanges.includes(opt)} onChange={() => toggleOtherChange(opt)} /> {opt}
+                </label>
+              ))}
+            </div>
+            {comparable && experiment.primaryMetric ? (
+              <label className="ws-small">
+                <input type="checkbox" checked={decBasis === 'self'} onChange={e => setDecBasis(e.target.checked ? 'self' : 'auto')} /> 仅记录作者自评（不绑定当前数值）
+              </label>
+            ) : null}
+            <label>判断理由（可选，最多 500 字）
+              <textarea rows={2} maxLength={500} value={decReason} disabled={Boolean(pending)}
+                placeholder="例如：虽然阅读高了，但同时改了标题，下一篇单独再试一次" onChange={e => setDecReason(e.target.value)} />
+            </label>
+            <button type="submit" className="ws-review-btn" disabled={Boolean(pending)}>保存判断</button>
+          </form>
+        ) : null}
+      </div>
     </> : null}
   </div>
 }
 
-function Scorecard({ detail, details, drafts, experiments, primaryAttemptByDraft = {}, pending, initialPeer, initialExperiment }) {
+function Scorecard({ detail, details, drafts, experiments, primaryAttemptByDraft = {}, reviewDecisions = {}, pending, initialPeer, initialExperiment }) {
   const [days, setDays] = React.useState(7)
   const [topic, setTopic] = React.useState(detail.topic ?? '')
   const [peerKey, setPeerKey] = React.useState(initialPeer ?? '')
@@ -365,13 +587,13 @@ function Scorecard({ detail, details, drafts, experiments, primaryAttemptByDraft
     <button type="button" className="ws-review-btn ws-ins-record-experiment" aria-expanded={recording} onClick={() => setRecording(!recording)}>
       {recording ? '收起记录表单' : '记录下次尝试'}
     </button>
-    {recording ? <ExperimentCard source={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} pending={pending} onSaved={() => {
+    {recording ? <ExperimentCard source={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} reviewDecisions={reviewDecisions} pending={pending} onSaved={() => {
       setRecording(false)
       setJustSaved(true)
     }} /> : null}
     {justSaved ? <p className="ws-muted ws-small" role="status">已记录。下次可从复盘首页「写作尝试」打开。</p> : null}
     {savedExperiments.map((experiment, index) => (
-      <ExperimentCard key={experiment.id} experiment={experiment} source={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} pending={pending}
+      <ExperimentCard key={experiment.id} experiment={experiment} source={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} reviewDecisions={reviewDecisions} pending={pending}
         reveal={justSaved ? index === 0 : initialExperiment === experiment.id} />
     ))}
   </div>
@@ -420,7 +642,7 @@ function ArticleDiagnosis({ detail }) {
   </div>
 }
 
-function DetailDialog({ detail, details, drafts, experiments, primaryAttemptByDraft = {}, targets, pending, initialSection, initialPeer, initialExperiment, onClose }) {
+function DetailDialog({ detail, details, drafts, experiments, primaryAttemptByDraft = {}, reviewDecisions = {}, targets, pending, initialSection, initialPeer, initialExperiment, onClose }) {
   const modal = React.useRef(null)
   const heading = React.useId()
   const [channel, setChannel] = React.useState(null)
@@ -470,7 +692,7 @@ function DetailDialog({ detail, details, drafts, experiments, primaryAttemptByDr
     <div className="ws-ins-detail-body ws-view-enter" key={section}>
     {section === 'overview' ? metrics(detail.metrics) : null}
     {section === 'diagnosis' ? <ArticleDiagnosis detail={detail} /> : null}
-    {section === 'score' ? <Scorecard detail={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} pending={pending} initialPeer={initialPeer} initialExperiment={initialExperiment} /> : null}
+    {section === 'score' ? <Scorecard detail={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} reviewDecisions={reviewDecisions} pending={pending} initialPeer={initialPeer} initialExperiment={initialExperiment} /> : null}
     {section === 'trend' ? <>
       <div className="ws-ins-block-head"><h3>每日阅读与分享</h3><label>渠道 <select value={selected} onChange={event => setChannel(event.target.value)}>
         {channels.map(name => <option key={name}>{name}</option>)}</select></label></div>
@@ -683,7 +905,7 @@ export function InsightsView() {
           details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} pending={pending} onSaved={onDone} />} /> : null}
 
       <Experiments experiments={experiments} details={details} drafts={insights.drafts} onOpen={openDetail} focusedExperimentId={focusedExperimentId}
-        renderPending={item => <ExperimentCard experiment={item} source={{ draftId: insights.articles.find(a => a.key === item.sourceArticleKey)?.articleId }} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} pending={pending} />} />
+        renderPending={item => <ExperimentCard experiment={item} source={{ draftId: insights.articles.find(a => a.key === item.sourceArticleKey)?.articleId }} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} reviewDecisions={insights.reviewDecisions ?? {}} pending={pending} />} />
       {tendency ? <Patterns insights={insights} filter={filter} onPick={pick} onPreviewRule={previewInsightRule} pending={pending} /> : null}
       <div className="ws-review-folds">
         {growth ? <details className="ws-review-fold">
@@ -708,7 +930,7 @@ export function InsightsView() {
       </div>
     </div>
 
-    {selectedDetail ? <DetailDialog key={selectedDetail.key} detail={selectedDetail} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} targets={insights.detailTargets} pending={pending} initialSection={detailView.section} initialPeer={detailView.peer} initialExperiment={detailView.experiment} onClose={closeDetail} /> : null}
+    {selectedDetail ? <DetailDialog key={selectedDetail.key} detail={selectedDetail} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} reviewDecisions={insights.reviewDecisions ?? {}} targets={insights.detailTargets} pending={pending} initialSection={detailView.section} initialPeer={detailView.peer} initialExperiment={detailView.experiment} onClose={closeDetail} /> : null}
     {preview ? <RuleDialog preview={preview} pending={pending} /> : null}
   </>)
 }

@@ -25774,3 +25774,29 @@ body[data-ds-dark-theme] dialog.ws-dialog.ws-dp-dialog {
   font-size: 12.5px;
 }
 .ws-new-attempt-edit { margin-top: 10px; }
+.ws-ins-decision-box {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair, var(--line));
+}
+.ws-ins-plan-summary { display: grid; gap: 4px; }
+.ws-ins-plan-summary p { margin: 0; }
+.ws-ins-decision-frozen,
+.ws-ins-decision-form,
+.ws-ins-retry-draft {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.ws-ins-other-changes { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.ws-ins-compare-table tr.is-primary th,
+.ws-ins-compare-table tr.is-primary td { font-weight: 600; }
+@media (max-width: 520px) {
+  .ws-ins-compare-table thead { display: none; }
+  .ws-ins-compare-table tr { display: grid; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--hair, var(--line)); }
+  .ws-ins-compare-table td::before { content: attr(data-label) "："; color: var(--ink2); font-weight: 400; }
+}

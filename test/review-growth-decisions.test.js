@@ -34,3 +34,21 @@ test('G10 保存判断与不可变快照', async () => {
     evidenceSignature({ primaryMetric: 'reads7', pair: { before: 700, after: 900, delta: 200 } }),
   )
 })
+
+test('G11 展开对照、继续观察与再试', async () => {
+  const { retryPlan } = await import('../src/review-growth/decisions.js')
+  const { formatMetricDelta } = await import('../src/review-growth/comparison.js')
+  const old = { id: 'e', methodId: 'm', action: '短开头', result: 'repeat', draftId: 'old', primaryMetric: 'reads7', part: '开头' }
+  const next = retryPlan(old)
+  assert.equal(next.methodId, 'm')
+  assert.equal(next.previousExperimentId, 'e')
+  assert.equal(next.draftId, null)
+  assert.equal(next.result, null)
+  assert.equal(next.adoption, 'pending')
+  assert.equal(next.actual, '')
+  // 历史记录无 methodId 时，首次再试固定原 id 作为 methodId
+  const legacy = retryPlan({ id: 'legacy_1', action: '先放截图' })
+  assert.equal(legacy.methodId, 'legacy_1')
+  // 走查原稿分享比例 5.92%、新稿 5.40% -> 显示 −0.52 个百分点
+  assert.equal(formatMetricDelta('shareRate', 0.0540 - 0.0592), '−0.52 个百分点')
+})

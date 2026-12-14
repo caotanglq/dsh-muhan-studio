@@ -2490,10 +2490,18 @@ export async function route(deps, req, res) {
           throw Object.assign(new Error('请先确认「我已采用」后再保存判断'), { status: 400 })
         }
         let methodId = existing?.methodId
+        let previousExperimentId = existing?.previousExperimentId
+        if (!existing && body.previousExperimentId) {
+          const prevId = String(body.previousExperimentId).trim()
+          const byPrev = items.find(row => row.id === prevId)
+          if (!byPrev) throw Object.assign(new Error('找不到要沿用的原写作尝试'), { status: 404 })
+          if (!byPrev.methodId) byPrev.methodId = byPrev.id
+          methodId = byPrev.methodId
+          previousExperimentId = byPrev.id
+        }
         if (!methodId) {
           const byLesson = lessonId ? items.find(row => row.lessonId === lessonId && row.methodId) : null
-          const byPrev = body.previousExperimentId ? items.find(row => row.id === body.previousExperimentId) : null
-          methodId = byLesson?.methodId ?? byPrev?.methodId ?? byPrev?.id ?? randomUUID()
+          methodId = byLesson?.methodId ?? randomUUID()
         }
         const baseFields = existing
           ? {
@@ -2514,7 +2522,7 @@ export async function route(deps, req, res) {
           ...(part ? { part } : {}),
           ...(lessonId ? { lessonId } : {}),
           ...(requestId ? { requestId } : {}),
-          ...(body.previousExperimentId && !existing ? { previousExperimentId: String(body.previousExperimentId) } : {}),
+          ...(previousExperimentId ? { previousExperimentId } : {}),
           ...(resolvedArticleKey ? { sourceArticleKey: resolvedArticleKey, sourceTitle: article?.title ?? linkedLesson?.title ?? existing?.sourceTitle } : {}),
         }
         if (!part) delete item.part

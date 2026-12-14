@@ -1372,3 +1372,68 @@ test('Task 10 保存判断与不可变快照：服务端重算、拒假数字、
   assert.equal(selfSaved.reviewDecisions[dec2Id].pair, null)
   assert.equal(Object.keys(selfSaved.reviewDecisions).length, 2)
 })
+
+test('Task 11 再试继承 methodId（含旧记录首次再试）与新稿已采用尝试回流一期 AI 深度复盘上下文', async () => {
+  const { route } = await import('../src/host.js')
+  const root = mkdtempSync(join(tmpdir(), 'ws-growth-t11-'))
+  const store = new Store(root)
+  const draft1 = {
+    ...createArticle({ markdown: '# 新稿实测\n\n第一段直接展示实测结果图，数据很直观。\n\n第二段再交代背景和步骤。' }),
+    id: 'draft_t11_1',
+    publishedAt: '2026-10-10',
+  }
+  const draft2 = { ...createArticle({ title: '第三次尝试新稿' }), id: 'draft_t11_2' }
+  await store.update(s => { s.articles.push(draft1, draft2) })
+  const deps = { ...insDeps(store), route, hostLabel: 'antigravity' }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const art0 = view0.articles[0]
+  const art1 = view0.articles[1]
+  await insRequest(deps, 'insights/match', { post: { key: art1.key, articleId: draft1.id } })
+
+  // 1) 旧记录无 methodId 首次发起再试：拒绝不存在的 previousExperimentId，合法再试固定原 id 为 methodId
+  await deps.insightsStore.update(s => {
+    s.experiments = [{ id: 'legacy_exp', sourceArticleKey: art0.key, sourceTitle: art0.title, action: '首段直接给实测图', draftId: draft1.id, result: 'repeat' }]
+  })
+  await assert.rejects(insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art0.key, previousExperimentId: 'not_exists', action: '首段直接给实测图', draftId: draft2.id },
+  }), { status: 404 })
+  const retried = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art0.key, previousExperimentId: 'legacy_exp', action: '首段直接给实测图', draftId: draft2.id, primaryMetric: 'shareRate' },
+  })
+  const orig = retried.experiments.find(e => e.id === 'legacy_exp')
+  const nextExp = retried.experiments.find(e => e.previousExperimentId === 'legacy_exp')
+  assert.equal(orig.methodId, 'legacy_exp')
+  assert.equal(nextExp.methodId, 'legacy_exp')
+  assert.equal(nextExp.draftId, draft2.id)
+
+  // 2) 一期 AI 深度复盘回流：未确认采用时不注入 adoptedAttempts；确认采用后注入 action + actual 且 version 变化
+  const beforeAdopt = await insRequest(deps, 'insights/article-review', {
+    post: { key: art1.key, articleId: draft1.id, mode: 'draft' },
+  })
+  const prepBefore = await insRequest(deps, 'insights/article-review', {
+    post: { key: art1.key, articleId: draft1.id, mode: 'draft', generate: true, version: beforeAdopt.version, prepareCollab: true },
+  })
+  assert.equal(JSON.parse(prepBefore.user).adoptedAttempts, undefined)
+
+  // 新建一条绑定到 draft1 并确认采用（含实际做法）的尝试
+  const createdForDraft1 = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art0.key, action: '把实测结果提前到首屏', draftId: draft1.id, primaryMetric: 'reads7', part: '开头' },
+  })
+  const exp1 = createdForDraft1.experiments.find(e => e.action === '把实测结果提前到首屏')
+  await insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: exp1.id, draftId: draft1.id, adoption: 'used', actual: '首段直接展示了对比图，并删了两段背景', expectedRevision: exp1.revision } },
+  })
+
+  const afterAdopt = await insRequest(deps, 'insights/article-review', {
+    post: { key: art1.key, articleId: draft1.id, mode: 'draft' },
+  })
+  assert.notEqual(afterAdopt.version, beforeAdopt.version)
+  const prepAfter = await insRequest(deps, 'insights/article-review', {
+    post: { key: art1.key, articleId: draft1.id, mode: 'draft', generate: true, version: afterAdopt.version, prepareCollab: true },
+  })
+  const payload = JSON.parse(prepAfter.user)
+  assert.equal(payload.adoptedAttempts.length, 1)
+  assert.equal(payload.adoptedAttempts[0].action, '把实测结果提前到首屏')
+  assert.equal(payload.adoptedAttempts[0].actual, '首段直接展示了对比图，并删了两段背景')
+  assert.equal(payload.adoptedAttempts[0].part, '开头')
+})

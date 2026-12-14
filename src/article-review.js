@@ -12,6 +12,7 @@ title 是发表标题，paragraphs 按原文顺序包含文字、表格、动画
 短评只写一个编辑动作，不做数据归因。只提供下一篇可验证的问题，不推断分享者是否读完、转发目的、流量来源或流失位置。不同指标不可相除或推断人群重合。没有逐段留存，不能断言某段影响完读。
 facts 是唯一数据依据。windowReads 是统计期阅读，reads7 是发表首七天阅读，detail 是单篇明细，三者口径独立，禁止混算。比例为小数，duration 单位秒。stages 是打开率、完读率、分享比例及各自中位数。仅当 comparable 为真时才可对照历史，且 sameTopic 为真才表示同题材。
 即使没有历史样本，也要根据本篇已有指标提出可验证的问题。不得凭绝对值断言好坏或趋势，不编造读者意图、流失位置、因果、经历、数字。仅有统计期阅读时说明能判断的边界，建议补哪项数据。指标数值由程序展示，不在点评重复。
+若输入包含 adoptedAttempts（作者在本篇明确确认采用的写作尝试及实际做法），请对照正文检查该改法是否落地并指出可继续打磨之处，但仍禁止凭单篇数据断言因果。
 返回 {"headline":"24 字内的一条编辑建议","insight":"只写一个待验证的问题，用疑问句，不预设观察结论","action":"下一篇只改一处，直接写具体动作，不写效果和指标","metrics":["completion","duration"],"strength":"一句可复用的写作技巧，具体到怎么做","focus":"最值得调整的一处及理由","notes":[{"part":"开头","decision":"保留","summary":"一句具体结论","paragraph":1,"quote":"连续原文","comment":"解释判断和可复用技巧","rewrite":""}]}
 metrics 按验证优先级选取 2 至 3 项有值的指标，首项为主要指标，其次为辅助或参考。只能选 completion、duration、openRate、shareRate、shares、follows、reads7、windowReads。正文节奏优先完读率与停留，标题优先打开率。paragraphs 为空数组时只输出 headline、insight、action、metrics，只分析数据，不做文本评价。其余情况按选题、标题、开头、正文、结尾各写一条。选题看读者需求，标题看承诺，开头看兑现，正文看节奏，结尾看余味。
 decision 取 保留、优化、重写。尊重作者口语、节奏、留白和短句。佳句不加戏，写得好就保留，保留时 rewrite 为空。不设修改配额。优化只做必要的小改，重写仅用于明显问题，两者均需给出可直接使用的具体句子，说明收益。不得捏造细节。
@@ -160,7 +161,26 @@ async function sourceFor({ insightsStore, store }, { key, articleId, mode = 'dra
     reads7: v.reads7, median7: v.median, sameTopic: v.sameTopic, stages: v.stages,
     comparable: v.delta != null,
   }
-  const user = JSON.stringify({ mode, title: row.title, paragraphs, facts })
+  const resolvedDraftId = mode === 'draft' ? articleId : (row.matched ? row.articleId : null)
+  const primaryAttemptId = resolvedDraftId ? view.primaryAttemptByDraft?.[resolvedDraftId] : null
+  const adoptedAttempts = resolvedDraftId
+    ? (view.experiments ?? [])
+      .filter(e => e && e.draftId === resolvedDraftId && e.adoption === 'used' && typeof e.action === 'string' && e.action.trim())
+      .sort((a, b) => Number(b.id === primaryAttemptId) - Number(a.id === primaryAttemptId))
+      .map(e => ({
+        action: e.action.trim(),
+        actual: (typeof e.actual === 'string' && e.actual.trim()) ? e.actual.trim() : e.action.trim(),
+        ...(e.part ? { part: e.part } : {}),
+        ...(e.primaryMetric ? { primaryMetric: e.primaryMetric } : {}),
+      }))
+    : []
+  const user = JSON.stringify({
+    mode,
+    title: row.title,
+    paragraphs,
+    facts,
+    ...(adoptedAttempts.length ? { adoptedAttempts } : {}),
+  })
   if (user.length > 60000) throw invalid('输入过长，当前无法完整复盘。')
   return { sourceId: hash(JSON.stringify([key, mode, articleId, row.title, paragraphs])), user, facts, markers, texts: [row.title, ...texts], version: hash(JSON.stringify([system, key, articleId, user])) }
 }
