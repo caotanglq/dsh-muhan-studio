@@ -4080,20 +4080,23 @@ export function NewDialog() {
     setState({ newDialogDraft: { tab, topic, reviewTopic, attemptId, attemptNote, material, markdown } })
     openStyleWizard(1, { returnTo: 'new' })
   }
-  const canSubmit = !locked && (tab === 'paste' ? Boolean(markdown.trim()) : Boolean(topic.trim()))
+  const staleAttemptSelected = Boolean(attemptId && !unlinkedAttempts.some(e => e.id === attemptId))
+  const canSubmit = !locked && (tab === 'paste' ? Boolean(markdown.trim()) : Boolean(topic.trim()) && !staleAttemptSelected)
   const materialChars = Array.from(material.trim().replace(/\s/g, '')).length
 
   const submit = async event => {
     event.preventDefault()
-    if (busy || readingRef.current) return
+    if (busy || readingRef.current || staleAttemptSelected) return
     const selectedAttempt = attemptId ? unlinkedAttempts.find(e => e.id === attemptId) : null
     const resolvedAttemptNote = attemptNote.trim() || selectedAttempt?.action || ''
     if (useAntigravityWrite) {
       setBusy(true)
+      const draftRequestId = `draft_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
       const res = await dispatchAntigravityCollab({
         task: 'draft',
         label: '起草新文章',
         params: {
+          requestId: draftRequestId,
           title: topic.trim(),
           brief: material.trim(),
           ...(reviewTopic.trim() ? { reviewTopic: reviewTopic.trim() } : {}),
@@ -4126,6 +4129,8 @@ export function NewDialog() {
     if (ok) {
       if (attemptId || reviewTopic.trim()) void loadInsights()
       setState({ dialog: null, newDialogDraft: null, module: 'paper', paperHome: false, view: 'paper', editing: null })
+    } else if (attemptId) {
+      void loadInsights()
     }
   }
 
@@ -4208,7 +4213,7 @@ export function NewDialog() {
                         {topicOptions.map(t => <option key={t} value={t} />)}
                       </datalist>
                     </label>
-                    {unlinkedAttempts.length ? (
+                    {unlinkedAttempts.length || staleAttemptSelected ? (
                       <label className="ws-ccw-field">
                         <span className="ws-ccw-field-head"><span>带上待试改法（可选，默认不带入）</span></span>
                         <select
@@ -4222,6 +4227,7 @@ export function NewDialog() {
                           }}
                         >
                           <option value="">本次不带入</option>
+                          {staleAttemptSelected ? <option value={attemptId} disabled>该尝试已失效或已关联，请重新选择</option> : null}
                           {unlinkedAttempts.map(e => <option key={e.id} value={e.id}>{e.action}</option>)}
                         </select>
                       </label>

@@ -241,6 +241,18 @@ function getPromptSnapshot(store, key) {
   return promptSnapshots.get(store)?.get(key) ?? null
 }
 
+const DRAFT_NEW_SNAPSHOT_PREFIX = 'draft:new:'
+
+function hasPendingDraftSnapshots(store, { metaOnly = false } = {}) {
+  const map = promptSnapshots.get(store)
+  if (!map) return false
+  for (const [key, value] of map.entries()) {
+    if (!key.startsWith(DRAFT_NEW_SNAPSHOT_PREFIX)) continue
+    if (!metaOnly || value?.hasDraftMeta) return true
+  }
+  return false
+}
+
 function clearPromptSnapshot(store, key) {
   promptSnapshots.get(store)?.delete(key)
 }
@@ -824,8 +836,18 @@ export async function getCollabPrompt({ store, prepStore = null, root, skillsDir
     const reviewTopic = String(params.reviewTopic ?? '').trim().slice(0, 40)
     const attemptId = String(params.attemptId ?? '').trim()
     const attemptNote = String(params.attemptNote ?? '').trim().slice(0, 400)
-    if (!existing && (reviewTopic || attemptId || attemptNote)) {
-      rememberPromptSnapshot(store, 'draft:new', { reviewTopic, attemptId, attemptNote })
+    const hasDraftMeta = Boolean(reviewTopic || attemptId || attemptNote)
+    const requestId = !existing
+      ? (typeof params.requestId === 'string' && params.requestId.trim() ? params.requestId.trim().slice(0, 80) : `draft_${randomUUID()}`)
+      : ''
+    if (!existing) {
+      rememberPromptSnapshot(store, `${DRAFT_NEW_SNAPSHOT_PREFIX}${requestId}`, {
+        requestId,
+        reviewTopic,
+        attemptId,
+        attemptNote,
+        hasDraftMeta,
+      })
     }
     const system = `${await loadSkill('writer', resolvedSkillsDir)}\n\n${DRAFT_RULES}`
     const user = [
@@ -833,18 +855,21 @@ export async function getCollabPrompt({ store, prepStore = null, root, skillsDir
       attemptNote ? `# 本次写作要试的改法（作者主动勾选）\n${attemptNote}` : '',
       brief ? `# 素材与写作要求\n${brief}` : '# 写作要求\n请先结合当前对话中的上下文素材撰写公众号文章。',
     ].filter(Boolean).join('\n\n')
-    const applyParams = {
-      ...(reviewTopic ? { reviewTopic } : {}),
-      ...(attemptId ? { attemptId } : {}),
-      ...(attemptNote ? { attemptNote } : {}),
-    }
+    const applyParams = !existing
+      ? {
+        requestId,
+        ...(reviewTopic ? { reviewTopic } : {}),
+        ...(attemptId ? { attemptId } : {}),
+        ...(attemptNote ? { attemptNote } : {}),
+      }
+      : {}
     const applyParamsClause = Object.keys(applyParams).length ? `, params: ${JSON.stringify(applyParams)}` : ''
     const applyHint = existing
       ? `生成完整 Markdown 后，调用 studio_apply_result({ task: "draft", articleId: ${JSON.stringify(existing.id)}, result: { markdown } }) 直接写入已关联的稿件。`
       : `生成完整 Markdown 后，调用 studio_apply_result({ task: "draft"${applyParamsClause}, result: { markdown } }) 创建新稿件。`
     return {
       task,
-      ...(existing ? { articleId: existing.id, articleTitle: existing.title || existing.topic || '未命名' } : {}),
+      ...(existing ? { articleId: existing.id, articleTitle: existing.title || existing.topic || '未命名' } : { requestId }),
       system,
       user,
       applyHint,
@@ -1624,11 +1649,37 @@ export async function applyCollabResult({ store, prepStore = null, root, invokeH
         }
       }
     }
-    const pendingDraftMeta = getPromptSnapshot(store, 'draft:new')
-    const reviewTopic = String(params.reviewTopic ?? pendingDraftMeta?.reviewTopic ?? '').trim().slice(0, 40)
-    const attemptId = String(params.attemptId ?? pendingDraftMeta?.attemptId ?? '').trim()
-    const attemptNote = String(params.attemptNote ?? pendingDraftMeta?.attemptNote ?? '').trim().slice(0, 400)
-    clearPromptSnapshot(store, 'draft:new')
+    const requestId = typeof params.requestId === 'string' ? params.requestId.trim().slice(0, 80) : ''
+    const explicitReviewTopic = params.reviewTopic !== undefined ? String(params.reviewTopic ?? '').trim().slice(0, 40) : undefined
+    const explicitAttemptId = params.attemptId !== undefined ? String(params.attemptId ?? '').trim() : undefined
+    const explicitAttemptNote = params.attemptNote !== undefined ? String(params.attemptNote ?? '').trim().slice(0, 400) : undefined
+    const hasExplicitMeta = Boolean(explicitReviewTopic || explicitAttemptId || explicitAttemptNote)
+    let reviewTopic = ''
+    let attemptId = ''
+    let attemptNote = ''
+    let snapshotKeyToClear = ''
+    if (requestId) {
+      const key = `${DRAFT_NEW_SNAPSHOT_PREFIX}${requestId}`
+      const pendingDraftMeta = getPromptSnapshot(store, key)
+      if (!pendingDraftMeta) {
+        throw fail('新建稿件的 requestId 不存在、已过期或已使用，请重新调用 studio_get_prompt({ task: "draft" })。', 409)
+      }
+      if (explicitReviewTopic !== undefined && explicitReviewTopic !== (pendingDraftMeta.reviewTopic ?? '')) {
+        throw fail('新建稿件的 reviewTopic 与该 requestId 对应的起草请求不一致，已阻止写回以防串稿。', 409)
+      }
+      if (explicitAttemptId !== undefined && explicitAttemptId !== (pendingDraftMeta.attemptId ?? '')) {
+        throw fail('新建稿件的 attemptId 与该 requestId 对应的起草请求不一致，已阻止写回以防串稿。', 409)
+      }
+      if (explicitAttemptNote !== undefined && explicitAttemptNote !== (pendingDraftMeta.attemptNote ?? '')) {
+        throw fail('新建稿件的 attemptNote 与该 requestId 对应的起草请求不一致，已阻止写回以防串稿。', 409)
+      }
+      reviewTopic = pendingDraftMeta.reviewTopic ?? ''
+      attemptId = pendingDraftMeta.attemptId ?? ''
+      attemptNote = pendingDraftMeta.attemptNote ?? ''
+      snapshotKeyToClear = key
+    } else if (hasExplicitMeta || hasPendingDraftSnapshots(store, { metaOnly: true })) {
+      throw fail('新建稿件携带题材或写作尝试时，写回必须提供 studio_get_prompt 返回的 params.requestId，以防并发任务串稿。', 400)
+    }
     const res = await invokeHandler(getHandler(), {
       method: 'POST',
       path: 'articles/new',
@@ -1641,6 +1692,7 @@ export async function applyCollabResult({ store, prepStore = null, root, invokeH
       },
     })
     if (!res.ok) throw fail(res.body?.error || `创建稿件失败（${res.status}）`, res.status)
+    if (snapshotKeyToClear) clearPromptSnapshot(store, snapshotKeyToClear)
     const cur = res.body?.current
     await store.update(state => {
       recordCollabCompletion(state, { task, articleId: cur?.id || '' })

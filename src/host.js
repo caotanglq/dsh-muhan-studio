@@ -2521,28 +2521,69 @@ export async function route(deps, req, res) {
       const article = createArticle({ topic: body.topic, reviewTopic, material: body.material, markdown })
       const urls = hasBody ? feishuImageUrls(article.blocks) : []
       if (urls.length) article.imageImport = { error: '图片转存中断，可以重试。', remaining: urls.length }
-      await store.update(state => {
-        if (state.lastLayoutPreferences) article.layoutPreferences = { ...state.lastLayoutPreferences }
-        if (state.lastEndMark) article.endMark = normalizeEndMark(state.lastEndMark, 'horizon')
-        if (state.lastImageFrame) article.imageFrame = normalizeImageFrame(state.lastImageFrame, 'window')
-        state.articles.push(article)
-        if (selection) {
-          selection.set(article.id)
-          if (!state.currentId) state.currentId = article.id
-        } else {
-          state.currentId = article.id
+      let claimedAttemptRollback = null
+      if (attemptId) {
+        if (!deps.insightsStore) {
+          throw Object.assign(new Error('找不到要带入的写作尝试，请刷新后重试。'), { status: 404 })
         }
-      })
-      if (attemptId && deps.insightsStore) {
         await deps.insightsStore.update(ins => {
-          const exp = (ins.experiments ?? []).find(e => e.id === attemptId && !e.draftId && !e.result)
-          if (!exp) return
+          const exp = (ins.experiments ?? []).find(e => e.id === attemptId)
+          if (!exp) {
+            throw Object.assign(new Error('找不到要带入的写作尝试，可能已被删除，请刷新后重试。'), { status: 404 })
+          }
+          if (exp.draftId) {
+            throw Object.assign(new Error('这条写作尝试已关联其他稿件，请刷新后重新选择。'), { status: 409 })
+          }
+          if (exp.result) {
+            throw Object.assign(new Error('这条写作尝试已有结论，不能再关联到新稿。'), { status: 409 })
+          }
+          if (exp.adoption === 'skipped') {
+            throw Object.assign(new Error('这条写作尝试已标记为本次没试，不能直接带入新稿。'), { status: 409 })
+          }
+          claimedAttemptRollback = {
+            id: exp.id,
+            draftId: exp.draftId ?? null,
+            action: exp.action,
+            revision: exp.revision ?? 0,
+            hadPrimary: Boolean(ins.primaryAttemptByDraft && Object.hasOwn(ins.primaryAttemptByDraft, article.id)),
+            prevPrimary: ins.primaryAttemptByDraft?.[article.id],
+          }
           exp.draftId = article.id
           if (attemptNote && attemptNote.length <= 300) exp.action = attemptNote
           exp.revision = (exp.revision ?? 0) + 1
           const primaries = ins.primaryAttemptByDraft ??= {}
           primaries[article.id] = exp.id
         })
+      }
+      try {
+        await store.update(state => {
+          if (state.lastLayoutPreferences) article.layoutPreferences = { ...state.lastLayoutPreferences }
+          if (state.lastEndMark) article.endMark = normalizeEndMark(state.lastEndMark, 'horizon')
+          if (state.lastImageFrame) article.imageFrame = normalizeImageFrame(state.lastImageFrame, 'window')
+          state.articles.push(article)
+          if (selection) {
+            selection.set(article.id)
+            if (!state.currentId) state.currentId = article.id
+          } else {
+            state.currentId = article.id
+          }
+        })
+      } catch (err) {
+        if (claimedAttemptRollback && deps.insightsStore) {
+          await deps.insightsStore.update(ins => {
+            const exp = (ins.experiments ?? []).find(e => e.id === claimedAttemptRollback.id)
+            if (exp && exp.draftId === article.id) {
+              exp.draftId = claimedAttemptRollback.draftId
+              exp.action = claimedAttemptRollback.action
+              exp.revision = claimedAttemptRollback.revision
+            }
+            if (ins.primaryAttemptByDraft && ins.primaryAttemptByDraft[article.id] === claimedAttemptRollback.id) {
+              if (claimedAttemptRollback.hadPrimary) ins.primaryAttemptByDraft[article.id] = claimedAttemptRollback.prevPrimary
+              else delete ins.primaryAttemptByDraft[article.id]
+            }
+          }).catch(() => {})
+        }
+        throw err
       }
       startImageImport(deps, article, urls)
       if (!hasBody) pipeline.draft(article.id, { attemptNote })

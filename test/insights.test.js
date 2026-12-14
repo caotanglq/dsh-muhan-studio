@@ -1029,25 +1029,45 @@ test('2A 回归：收藏原句直接提升为本篇尝试、新稿双路径自�
   assert.equal(bound1.action, '微调后的改法：首段直接给对比表')
   assert.equal(afterDirect.primaryAttemptByDraft[directDraftId], unlinked1.id)
 
-  // 3) 新建文章（Antigravity 免 Key 协作路径）通过 prompt 快照回传并自动绑定待试改法与题材
-  const unlinkedRes2 = await insRequest(deps, 'insights/experiment', {
-    post: { sourceArticleKey: art1.key, action: '原待试改法2：结尾留互动问题' },
+  // 3) 新建文章（Antigravity 免 Key 协作路径）：并发 A/B 请求按独立 requestId 隔离，写回强制携带并核对
+  const unlinkedResA = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art1.key, action: '原待试改法A：结尾留互动问题' },
   })
-  const unlinked2 = unlinkedRes2.experiments.find(e => e.action === '原待试改法2：结尾留互动问题')
-  const prompt = await getCollabPrompt({
+  const attemptA = unlinkedResA.experiments.find(e => e.action === '原待试改法A：结尾留互动问题')
+  const unlinkedResB = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art1.key, action: '原待试改法B：首屏放实测表格' },
+  })
+  const attemptB = unlinkedResB.experiments.find(e => e.action === '原待试改法B：首屏放实测表格')
+
+  const promptA = await getCollabPrompt({
     store,
     root,
     task: 'draft',
     params: {
-      title: '协作新稿',
-      brief: '一段素材',
-      reviewTopic: '经验总结',
-      attemptId: unlinked2.id,
+      title: '协作新稿A',
+      brief: '素材A',
+      reviewTopic: '题材A',
+      attemptId: attemptA.id,
       attemptNote: '结尾留一个二选一问题',
     },
   })
-  assert.match(prompt.user, /结尾留一个二选一问题/)
-  assert.match(prompt.applyHint, new RegExp(unlinked2.id))
+  const promptB = await getCollabPrompt({
+    store,
+    root,
+    task: 'draft',
+    params: {
+      title: '协作新稿B',
+      brief: '素材B',
+      reviewTopic: '题材B',
+      attemptId: attemptB.id,
+      attemptNote: '首屏直接放实测对比表',
+    },
+  })
+  assert.ok(promptA.requestId && promptB.requestId)
+  assert.notEqual(promptA.requestId, promptB.requestId)
+  assert.match(promptA.user, /结尾留一个二选一问题/)
+  assert.match(promptA.applyHint, new RegExp(promptA.requestId))
+  assert.match(promptB.applyHint, new RegExp(promptB.requestId))
 
   const invokeHandler = async (_h, { method = 'GET', path: p, body }) => {
     let status = 200
@@ -1066,24 +1086,117 @@ test('2A 回归：收藏原句直接提升为本篇尝试、新稿双路径自�
       writeHead(code) { status = code },
       end(chunk = '') { text += String(chunk) },
     }
-    await route(deps, req, res)
+    try {
+      await route(deps, req, res)
+    } catch (err) {
+      status = err.status || 500
+      text = JSON.stringify({ error: err.message })
+    }
     return { ok: status >= 200 && status < 300, status, body: text ? JSON.parse(text) : {} }
   }
-  const applied = await applyCollabResult({
+
+  // 缺 requestId 时拒绝写回，防止并发串稿
+  await assert.rejects(applyCollabResult({
     store,
     root,
     invokeHandler,
     getHandler: () => null,
     task: 'draft',
-    result: { markdown: '# 协作新稿正文\n\n结尾你更倾向哪种方案？' },
+    result: { markdown: '# 缺 requestId 的稿子\n\n正文。' },
+  }), { status: 400 })
+
+  // 携带 A 的 requestId 但误传 B 的 attemptId 时核对拦截（409）
+  await assert.rejects(applyCollabResult({
+    store,
+    root,
+    invokeHandler,
+    getHandler: () => null,
+    task: 'draft',
+    params: { requestId: promptA.requestId, attemptId: attemptB.id },
+    result: { markdown: '# 串稿测试\n\n正文。' },
+  }), { status: 409 })
+
+  // 先写回 A：只绑定 A 的题材和 attemptA，不串到 B
+  const appliedA = await applyCollabResult({
+    store,
+    root,
+    invokeHandler,
+    getHandler: () => null,
+    task: 'draft',
+    params: { requestId: promptA.requestId },
+    result: { markdown: '# 协作新稿A正文\n\n结尾你更倾向哪种方案？' },
   })
-  const agyDraftId = applied.articleId
-  const afterAgy = await insRequest(deps, 'insights/data')
-  const bound2 = afterAgy.experiments.find(e => e.id === unlinked2.id)
-  assert.equal(bound2.draftId, agyDraftId)
-  assert.equal(bound2.action, '结尾留一个二选一问题')
-  assert.equal(afterAgy.primaryAttemptByDraft[agyDraftId], unlinked2.id)
-  assert.equal(afterAgy.drafts.find(d => d.id === agyDraftId).reviewTopic, '经验总结')
+  const draftAId = appliedA.articleId
+  const afterA = await insRequest(deps, 'insights/data')
+  assert.equal(afterA.experiments.find(e => e.id === attemptA.id).draftId, draftAId)
+  assert.equal(afterA.experiments.find(e => e.id === attemptA.id).action, '结尾留一个二选一问题')
+  assert.equal(afterA.primaryAttemptByDraft[draftAId], attemptA.id)
+  assert.equal(afterA.drafts.find(d => d.id === draftAId).reviewTopic, '题材A')
+  assert.equal(afterA.experiments.find(e => e.id === attemptB.id).draftId, null)
+
+  // 重复复用已消费的 requestId 被拒绝（409）
+  await assert.rejects(applyCollabResult({
+    store,
+    root,
+    invokeHandler,
+    getHandler: () => null,
+    task: 'draft',
+    params: { requestId: promptA.requestId },
+    result: { markdown: '# 重放A\n\n正文。' },
+  }), { status: 409 })
+
+  // 再写回 B：仍精准绑定 B 的题材和 attemptB
+  const appliedB = await applyCollabResult({
+    store,
+    root,
+    invokeHandler,
+    getHandler: () => null,
+    task: 'draft',
+    params: { requestId: promptB.requestId, reviewTopic: '题材B', attemptId: attemptB.id, attemptNote: '首屏直接放实测对比表' },
+    result: { markdown: '# 协作新稿B正文\n\n实测表格如下。' },
+  })
+  const draftBId = appliedB.articleId
+  const afterB = await insRequest(deps, 'insights/data')
+  assert.equal(afterB.experiments.find(e => e.id === attemptB.id).draftId, draftBId)
+  assert.equal(afterB.experiments.find(e => e.id === attemptB.id).action, '首屏直接放实测对比表')
+  assert.equal(afterB.primaryAttemptByDraft[draftBId], attemptB.id)
+  assert.equal(afterB.drafts.find(d => d.id === draftBId).reviewTopic, '题材B')
+
+  // 3b) articles/new 严格校验 attemptId：不存在返回 404，已绑定/已下结论/已标记没试返回 409，且绝不创建孤儿稿件
+  const countBeforeInvalid = (await store.read()).articles.length
+  await assert.rejects(insRequest(deps, 'articles/new', {
+    post: { markdown: '# 不存在的尝试\n\n正文。', titles: false, attemptId: 'exp_not_exist' },
+  }), { status: 404 })
+  await assert.rejects(insRequest(deps, 'articles/new', {
+    post: { markdown: '# 已被占用的尝试\n\n正文。', titles: false, attemptId: attemptA.id },
+  }), { status: 409 })
+
+  // 并发双窗口抢同一未关联尝试：仅一个成功，另一个返回 409，且只多出 1 篇稿件
+  const raceRes = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art1.key, action: '双窗口并发抢占测试' },
+  })
+  const raceExp = raceRes.experiments.find(e => e.action === '双窗口并发抢占测试')
+  const [r1, r2] = await Promise.allSettled([
+    insRequest(deps, 'articles/new', { post: { markdown: '# 并发稿1\n\n正文。', titles: false, attemptId: raceExp.id } }),
+    insRequest(deps, 'articles/new', { post: { markdown: '# 并发稿2\n\n正文。', titles: false, attemptId: raceExp.id } }),
+  ])
+  const fulfilled = [r1, r2].filter(r => r.status === 'fulfilled')
+  const rejected = [r1, r2].filter(r => r.status === 'rejected')
+  assert.equal(fulfilled.length, 1)
+  assert.equal(rejected.length, 1)
+  assert.equal(rejected[0].reason.status, 409)
+  assert.equal((await store.read()).articles.length, countBeforeInvalid + 1)
+
+  // 已下结论或已标记没试的尝试返回 409 且不建稿
+  const doneRes = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art1.key, action: '已下结论的尝试' },
+  })
+  const doneExp = doneRes.experiments.find(e => e.action === '已下结论的尝试')
+  await deps.insightsStore.update(s => { s.experiments.find(e => e.id === doneExp.id).result = 'repeat' })
+  await assert.rejects(insRequest(deps, 'articles/new', {
+    post: { markdown: '# 已下结论稿\n\n正文。', titles: false, attemptId: doneExp.id },
+  }), { status: 409 })
+  assert.equal((await store.read()).articles.length, countBeforeInvalid + 1)
 
   // 4) 题材双向补齐：草稿已有 reviewTopic，导入单篇明细并经 detail-match 关联后自动补齐 detail.topic；反之 detail 有 topic 时也补齐空 draft.reviewTopic
   const detailXls = title => makeXls([{ name: '单篇', rows: [
