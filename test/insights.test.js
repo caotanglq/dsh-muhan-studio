@@ -2037,16 +2037,62 @@ test('Task 18：个人准则与整体规律统一写入通道（只读预览、�
 
   await assert.rejects(
     insRequest(deps, 'insights/principle-skill-apply', {
-      post: { principleId: pri.id, target: 'writer', expectedHash: pv.baseHash, confirmed: false },
+      post: { principleId: pri.id, target: 'writer', expectedHash: pv.baseHash, expectedRevision: pv.principleVersion, confirmed: false },
     }),
     { status: 400 },
   )
+
+  // 回归 P1：预览 v1 后编辑准则到 v2（技能文件未变），拿旧预览确认必须返回 409 并附带 v2 最新预览，绝不写入未经预览的 v2
+  const editedV2 = await insRequest(deps, 'insights/growth', {
+    post: {
+      op: 'principle.save',
+      payload: {
+        id: pri.id,
+        name: '成果前置',
+        scope: '工具实测',
+        action: '第一段就放最终成果截图（v2 未经预览）',
+        exception: '涉及账号安全先讲风险',
+        expectedRevision: toggled.writingPrinciples[pri.id].revision,
+      },
+    },
+  })
+  assert.equal(editedV2.writingPrinciples[pri.id].revision, pv.principleVersion + 1)
+  const staleVerRes = await new Promise(resolve => {
+    const req = {
+      url: '/wechat-studio/insights/principle-skill-apply',
+      method: 'POST',
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({
+          principleId: pri.id,
+          target: 'writer',
+          expectedHash: pv.baseHash,
+          expectedRevision: pv.principleVersion,
+          confirmed: true,
+        }))
+      },
+    }
+    const res = {
+      statusCode: 200,
+      setHeader() {},
+      writeHead(code) { this.statusCode = code },
+      end(body) { resolve({ status: this.statusCode, body: JSON.parse(String(body)) }) },
+    }
+    void route(deps, req, res)
+  })
+  assert.equal(staleVerRes.status, 409)
+  assert.equal(staleVerRes.body.code, 'PRINCIPLE_VERSION_CONFLICT')
+  assert.equal(staleVerRes.body.preview?.principleVersion, editedV2.writingPrinciples[pri.id].revision)
+  assert.match(staleVerRes.body.preview?.addition ?? '', /v2 未经预览/)
+  // 文件未被静默写入
+  assert.deepEqual((await insRequest(deps, 'insights/data')).appliedPrincipleSkills.writer, [])
 
   const applied = await insRequest(deps, 'insights/principle-skill-apply', {
     post: {
       principleId: pri.id,
       target: 'writer',
-      expectedHash: pv.baseHash,
+      expectedHash: staleVerRes.body.preview.baseHash,
+      expectedRevision: staleVerRes.body.preview.principleVersion,
       confirmed: true,
       newContent: '# 被客户端篡改的全文，绝不能落盘',
       content: '# 同样绝不能落盘',
@@ -2054,8 +2100,16 @@ test('Task 18：个人准则与整体规律统一写入通道（只读预览、�
   })
   const writerDisk = readFileSync(applied.path, 'utf8')
   assert.doesNotMatch(writerDisk, /被客户端篡改/)
-  assert.match(writerDisk, /前两段先展示最终成果/)
+  assert.match(writerDisk, /第一段就放最终成果截图/)
   assert.deepEqual(applied.appliedPrincipleSkills.writer, [pri.id])
+
+  // 回归 P2：已写入 writer.md 的准则在撤回前禁止直接删除（返回 409），防止留下孤立托管段
+  await assert.rejects(
+    insRequest(deps, 'insights/growth', {
+      post: { op: 'principle.delete', payload: { id: pri.id } },
+    }),
+    err => err.status === 409 && err.code === 'PRINCIPLE_IN_SKILL',
+  )
 
   // 3) 整体规律（## 数据复盘规则）与个人准则（## 个人写作准则）在同一 headline.md 共存 + 409 冲突保护
   await insRequest(deps, 'insights/import?name=t.xls&range=all', { raw: tendencyXls() })
@@ -2068,12 +2122,12 @@ test('Task 18：个人准则与整体规律统一写入通道（只读预览、�
     post: { principleId: pri.id, target: 'headline', mode: 'apply' },
   })
   await insRequest(deps, 'insights/principle-skill-apply', {
-    post: { principleId: pri.id, target: 'headline', expectedHash: priHeadPv.baseHash, confirmed: true },
+    post: { principleId: pri.id, target: 'headline', expectedHash: priHeadPv.baseHash, expectedRevision: priHeadPv.principleVersion, confirmed: true },
   })
   const headlineBoth = readFileSync(ruleApplied.path, 'utf8')
   assert.match(headlineBoth, /## 数据复盘规则/)
   assert.match(headlineBoth, /## 个人写作准则/)
-  assert.match(headlineBoth, /前两段先展示最终成果/)
+  assert.match(headlineBoth, /第一段就放最终成果截图/)
 
   // 外部改动后用旧哈希写整体规律返回 409 并附带最新预览
   const staleRuleRes = await new Promise(resolve => {
@@ -2099,7 +2153,7 @@ test('Task 18：个人准则与整体规律统一写入通道（只读预览、�
 
   // 4) 停用稿面提醒与撤回技能指令完全分离
   const paused = await insRequest(deps, 'insights/growth', {
-    post: { op: 'principle.toggle', payload: { id: pri.id, enabled: false, expectedRevision: toggled.writingPrinciples[pri.id].revision } },
+    post: { op: 'principle.toggle', payload: { id: pri.id, enabled: false, expectedRevision: editedV2.writingPrinciples[pri.id].revision } },
   })
   assert.equal(paused.writingPrinciples[pri.id].enabled, false)
   // 停用提醒不会擅自改动已写入的技能文件
@@ -2114,7 +2168,7 @@ test('Task 18：个人准则与整体规律统一写入通道（只读预览、�
   assert.deepEqual(wdRes.appliedPrincipleSkills.headline, [])
   const headlineAfterWd = readFileSync(ruleApplied.path, 'utf8')
   assert.match(headlineAfterWd, /## 数据复盘规则/)
-  assert.doesNotMatch(headlineAfterWd, /前两段先展示最终成果/)
+  assert.doesNotMatch(headlineAfterWd, /第一段就放最终成果截图/)
 
   // 5) 无托管能力的端提供复制文本并拒绝直接写盘
   const unmanagedDeps = { ...deps, supportsManagedSkills: false }
@@ -2122,11 +2176,23 @@ test('Task 18：个人准则与整体规律统一写入通道（只读预览、�
     post: { principleId: pri.id, target: 'writer', mode: 'apply' },
   })
   assert.equal(copyPv.managedSupported, false)
-  assert.match(copyPv.copyText, /前两段先展示最终成果/)
+  assert.match(copyPv.copyText, /第一段就放最终成果截图/)
   const unmanagedApply = await insRequest(unmanagedDeps, 'insights/principle-skill-apply', {
-    post: { principleId: pri.id, target: 'writer', expectedHash: pv.baseHash, confirmed: true },
+    post: { principleId: pri.id, target: 'writer', expectedHash: pv.baseHash, expectedRevision: paused.writingPrinciples[pri.id].revision, confirmed: true },
   })
   assert.match(unmanagedApply.error, /不支持托管写入/)
+
+  // 从 writer.md 撤回后即可正常删除准则
+  const wdWriterPv = await insRequest(deps, 'insights/principle-skill-preview', {
+    post: { principleId: pri.id, target: 'writer', mode: 'withdraw' },
+  })
+  await insRequest(deps, 'insights/principle-skill-withdraw', {
+    post: { principleId: pri.id, target: 'writer', expectedHash: wdWriterPv.baseHash, confirmed: true },
+  })
+  const afterDeleted = await insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.delete', payload: { id: pri.id } },
+  })
+  assert.equal(Object.keys(afterDeleted.writingPrinciples).length, 0)
 
   // 6) 云同步合并其他端新增的 writingPrinciples 绝不触发本机技能写入
   const { createHash } = await import('node:crypto')

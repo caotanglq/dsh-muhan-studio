@@ -2679,6 +2679,16 @@ export async function route(deps, req, res) {
       if (op === 'principle.delete') {
         const id = typeof payload.id === 'string' ? payload.id.trim() : ''
         if (!id || BAD_KEY.has(id)) throw Object.assign(new Error('缺少准则标识'), { status: 400 })
+        const appliedMap = await readAppliedPrinciplesMap(join(store.root, 'skills'))
+        const appliedTargets = ['writer', 'headline']
+          .filter(t => (appliedMap[t] ?? []).includes(id))
+          .map(t => `${t}.md`)
+        if (appliedTargets.length) {
+          throw Object.assign(
+            new Error(`该准则已写入 ${appliedTargets.join('、')}，请先从对应技能文件撤回后再删除。`),
+            { status: 409, code: 'PRINCIPLE_IN_SKILL' },
+          )
+        }
         await deps.insightsStore.update(state => {
           if (state.writingPrinciples && Object.hasOwn(state.writingPrinciples, id)) {
             delete state.writingPrinciples[id]
@@ -4019,7 +4029,11 @@ export async function route(deps, req, res) {
       }
       const principleId = typeof body?.principleId === 'string' ? body.principleId.trim() : ''
       const target = typeof body?.target === 'string' && body.target.trim() ? body.target.trim() : 'writer'
+      const expectedRevision = body?.expectedRevision
       if (!principleId) return json(res, 400, { error: '缺少准则标识' })
+      if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+        return json(res, 400, { error: '缺少或无效的准则版本号，请重新预览差异后再确认。' })
+      }
       const insights = await deps.insightsStore.read()
       const dict = insights?.writingPrinciples && typeof insights.writingPrinciples === 'object' ? insights.writingPrinciples : {}
       if (!Object.hasOwn(dict, principleId)) return json(res, 404, { error: '找不到这条个人准则' })
@@ -4028,6 +4042,7 @@ export async function route(deps, req, res) {
         const result = await applyPrincipleSkill(join(store.root, 'skills'), principle, {
           target,
           expectedHash: body?.expectedHash,
+          expectedRevision,
           confirmed: body?.confirmed === true,
         })
         return json(res, 200, {
@@ -4036,7 +4051,11 @@ export async function route(deps, req, res) {
         })
       } catch (err) {
         if (err?.status === 409 && err?.preview) {
-          return json(res, 409, { error: err.message, code: err.code || 'SKILL_HASH_CONFLICT', preview: err.preview })
+          return json(res, 409, {
+            error: err.message,
+            code: err.code || 'SKILL_HASH_CONFLICT',
+            preview: { managedSupported: true, ...err.preview },
+          })
         }
         throw err
       }

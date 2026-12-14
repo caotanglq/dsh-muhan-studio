@@ -1538,13 +1538,14 @@ export async function previewPrincipleSkillWrite({ principleId, target = 'writer
   return postJson('insights/principle-skill-preview', { principleId, target, mode })
 }
 
-export async function applyPrincipleSkillWrite({ principleId, target = 'writer', expectedHash }) {
+export async function applyPrincipleSkillWrite({ principleId, target = 'writer', expectedHash, expectedRevision }) {
   setState({ pending: 'insights/principle-skill-apply' })
   try {
     const result = await postJson('insights/principle-skill-apply', {
       principleId,
       target,
       expectedHash,
+      expectedRevision,
       confirmed: true,
     })
     if (result?.appliedPrincipleSkills) {

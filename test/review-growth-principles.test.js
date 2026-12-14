@@ -57,4 +57,64 @@ test('G18 独立评审 B · 长期指令差异与撤回', async () => {
   assert.equal(extractPrinciplesSection(afterWithdraw2), null)
   assert.match(afterWithdraw2, /## 我的固定习惯/)
   assert.match(afterWithdraw2, /## 数据复盘规则/)
+
+  // 回归：更新或撤回单条准则绝不折叠段外手写代码块/段落中的连续空行，撤回后文件逐字恢复原貌
+  const withBlankCodeBlock = [
+    '# 手写技能',
+    '',
+    '```js',
+    'const a = 1',
+    '',
+    '',
+    'const b = 2',
+    '```',
+    '',
+    '',
+    '## 手写说明',
+    '',
+    '- 保留上面的双空行',
+    '',
+  ].join('\n')
+  const added1 = upsertPrincipleBlock(withBlankCodeBlock, p1)
+  assert.ok(added1.includes('const a = 1\n\n\nconst b = 2'))
+  assert.ok(added1.includes('```\n\n\n## 手写说明'))
+  const updated1 = upsertPrincipleBlock(added1, { ...p1, action: '首段直接放结果', revision: 2 })
+  assert.ok(updated1.includes('const a = 1\n\n\nconst b = 2'))
+  assert.ok(updated1.includes('```\n\n\n## 手写说明'))
+  const added2 = upsertPrincipleBlock(updated1, p2)
+  assert.ok(added2.includes('const a = 1\n\n\nconst b = 2'))
+  const removed2 = removePrincipleBlock(added2, 'pri_2')
+  assert.ok(removed2.includes('const a = 1\n\n\nconst b = 2'))
+  const removedAll = removePrincipleBlock(removed2, 'pri_1')
+  assert.equal(removedAll, withBlankCodeBlock)
+
+  // 段后存在手写节时，更新与撤回同样逐字保留段后代码块中的连续空行
+  const withMiddleSection = [
+    '# 前缀',
+    '',
+    '## 个人写作准则',
+    '',
+    '> 以下由作者明确确认写入的个人写作准则，按准则 ID 独立管理与撤回。',
+    '',
+    '<!-- ws-principle:start:pri_1 -->',
+    '### 成果前置（适用：工具实测）',
+    '- 做法：旧做法',
+    '- 准则版本：v1',
+    '<!-- ws-principle:end:pri_1 -->',
+    '',
+    '## 后置手写段',
+    '',
+    '```txt',
+    'x',
+    '',
+    '',
+    'y',
+    '```',
+    '',
+  ].join('\n')
+  const midUpdated = upsertPrincipleBlock(withMiddleSection, { ...p1, action: '新做法', revision: 2 })
+  assert.ok(midUpdated.includes('x\n\n\ny'))
+  const midWithdrawn = removePrincipleBlock(midUpdated, 'pri_1')
+  assert.ok(midWithdrawn.includes('x\n\n\ny'))
+  assert.equal(extractPrinciplesSection(midWithdrawn), null)
 })

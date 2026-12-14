@@ -49,7 +49,7 @@ test('ReviewMethods UI：Task 17 分组预览/未归组/命名保存 + Task 18 �
   })
   const bundleCode = built.outputFiles[0].text
 
-  let appliedWriter = []
+  let appliedWriter = ['pri_orphan_99']
   let skillApplyAttempts = 0
   const calls = []
 
@@ -157,15 +157,16 @@ test('ReviewMethods UI：Task 17 分组预览/未归组/命名保存 + Task 18 �
     applyBtn2.click();
     await waitFor(() => !document.querySelector('[aria-label="长期技能写入预览"]'), '二次确认写入成功并关闭预览');
 
-    const withdrawBtn = await waitFor(() => [...document.querySelectorAll('button')].find(b => b.textContent.includes('从 writer.md 撤回')), '从 writer.md 撤回按钮');
+    const withdrawBtn = await waitFor(() => [...document.querySelectorAll('button')].find(b => b.textContent.trim() === '从 writer.md 撤回'), '从 writer.md 撤回按钮');
     withdrawBtn.click();
     const wdBox = await waitFor(() => document.querySelector('[aria-label="长期技能写入预览"]'), '撤回预览');
     const confirmWd = [...wdBox.querySelectorAll('button')].find(b => b.textContent.includes('确认仅撤回这一段'));
     confirmWd.click();
     await waitFor(() => !document.querySelector('[aria-label="长期技能写入预览"]'), '撤回成功关闭预览');
-    const stillHasWithdrawBtn = [...document.querySelectorAll('button')].some(b => b.textContent.includes('从 writer.md 撤回'));
+    const stillHasWithdrawBtn = [...document.querySelectorAll('button')].some(b => b.textContent.trim() === '从 writer.md 撤回');
+    const hasOrphanSection = Boolean(document.querySelector('[aria-label="孤立技能托管段"]'));
 
-    await report({ uncaught, previewText, hasUngrouped, firstHashShown, stillHasWithdrawBtn });
+    await report({ uncaught, previewText, hasUngrouped, firstHashShown, stillHasWithdrawBtn, hasOrphanSection });
   } catch (err) {
     await report({ error: String(err?.stack || err), uncaught });
   }
@@ -235,7 +236,7 @@ test('ReviewMethods UI：Task 17 分组预览/未归组/命名保存 + Task 18 �
     if (req.url === '/wechat-studio/insights/principle-skill-apply' && req.method === 'POST') {
       const body = await readJson(req)
       skillApplyAttempts += 1
-      calls.push({ path: 'insights/principle-skill-apply', expectedHash: body.expectedHash })
+      calls.push({ path: 'insights/principle-skill-apply', expectedHash: body.expectedHash, expectedRevision: body.expectedRevision })
       if (skillApplyAttempts === 1) {
         return send(409, {
           error: '目标技能文件已被外部修改，已中止写入，请核对最新差异后再确认。',
@@ -259,14 +260,14 @@ test('ReviewMethods UI：Task 17 分组预览/未归组/命名保存 + Task 18 �
           },
         })
       }
-      appliedWriter = ['pri_ui_1']
-      return send(200, { skill: 'writer', path: '/tmp/skills/writer.md', hash: 'hash_v3_after_apply', appliedPrincipleSkills: { writer: ['pri_ui_1'], headline: [] } })
+      appliedWriter = ['pri_orphan_99', 'pri_ui_1']
+      return send(200, { skill: 'writer', path: '/tmp/skills/writer.md', hash: 'hash_v3_after_apply', appliedPrincipleSkills: { writer: [...appliedWriter], headline: [] } })
     }
     if (req.url === '/wechat-studio/insights/principle-skill-withdraw' && req.method === 'POST') {
       const body = await readJson(req)
       calls.push({ path: 'insights/principle-skill-withdraw', expectedHash: body.expectedHash })
-      appliedWriter = []
-      return send(200, { skill: 'writer', path: '/tmp/skills/writer.md', hash: 'hash_v4_after_wd', appliedPrincipleSkills: { writer: [], headline: [] } })
+      appliedWriter = appliedWriter.filter(id => id !== body.principleId)
+      return send(200, { skill: 'writer', path: '/tmp/skills/writer.md', hash: 'hash_v4_after_wd', appliedPrincipleSkills: { writer: [...appliedWriter], headline: [] } })
     }
     if (req.url === '/result' && req.method === 'POST') {
       const payload = await readJson(req)
@@ -301,14 +302,15 @@ test('ReviewMethods UI：Task 17 分组预览/未归组/命名保存 + Task 18 �
     assert.equal(result.hasUngrouped, true)
     assert.equal(result.firstHashShown, true)
     assert.equal(result.stillHasWithdrawBtn, false)
+    assert.equal(result.hasOrphanSection, true)
     assert.deepEqual(calls, [
       { path: 'insights/group-propose', preview: true, confirm: false },
       { path: 'insights/group-propose', preview: false, confirm: true },
       { path: 'insights/growth', op: 'evidence.keep', label: '开头铺垫偏长' },
       { path: 'insights/growth', op: 'evidence.keep', label: '开头铺垫偏长' },
       { path: 'insights/principle-skill-preview', mode: 'apply', target: 'writer' },
-      { path: 'insights/principle-skill-apply', expectedHash: 'hash_v1_initial' },
-      { path: 'insights/principle-skill-apply', expectedHash: 'hash_v2_refreshed' },
+      { path: 'insights/principle-skill-apply', expectedHash: 'hash_v1_initial', expectedRevision: 1 },
+      { path: 'insights/principle-skill-apply', expectedHash: 'hash_v2_refreshed', expectedRevision: 1 },
       { path: 'insights/principle-skill-preview', mode: 'withdraw', target: 'writer' },
       { path: 'insights/principle-skill-withdraw', expectedHash: 'hash_v3_after_apply' },
     ])

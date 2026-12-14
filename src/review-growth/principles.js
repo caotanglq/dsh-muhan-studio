@@ -79,41 +79,54 @@ export function renderPrincipleBlock(principle) {
   return lines.join('\n')
 }
 
-export function extractPrinciplesSection(base) {
-  const lines = String(base ?? '').replace(/\r\n?/g, '\n').split('\n')
+function findPrinciplesSectionRange(lines) {
   const start = lines.findIndex(line => /^## 个人写作准则\s*$/.test(line))
   if (start === -1) return null
   let end = lines.length
   for (let i = start + 1; i < lines.length; i++) {
     if (/^## /.test(lines[i])) { end = i; break }
   }
-  return lines.slice(start, end).join('\n').trimEnd()
+  return { start, end }
+}
+
+export function extractPrinciplesSection(base) {
+  const lines = String(base ?? '').replace(/\r\n?/g, '\n').split('\n')
+  const range = findPrinciplesSectionRange(lines)
+  if (!range) return null
+  return lines.slice(range.start, range.end).join('\n').trimEnd()
 }
 
 export function replacePrinciplesSection(base, section) {
   const normalized = String(base ?? '').replace(/\r\n?/g, '\n')
   const lines = normalized.split('\n')
-  const start = lines.findIndex(line => /^## 个人写作准则\s*$/.test(line))
+  const range = findPrinciplesSectionRange(lines)
+
   if (!section || !String(section).trim()) {
-    if (start === -1) return normalized
-    let end = lines.length
-    for (let i = start + 1; i < lines.length; i++) {
-      if (/^## /.test(lines[i])) { end = i; break }
+    if (!range) return normalized
+    const before = lines.slice(0, range.start)
+    const after = lines.slice(range.end)
+    if (after.length === 0) {
+      // 仅移除段前一个空行分隔符，保留段外原貌与末尾换行
+      if (before.length && before[before.length - 1] === '') before.pop()
+      return before.length ? `${before.join('\n')}\n` : ''
     }
-    lines.splice(start, end - start)
-    return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '') + '\n'
+    return [...before, ...after].join('\n')
   }
-  if (start === -1) {
-    return `${normalized.replace(/\s+$/, '')}\n\n${section.trimEnd()}\n`
+
+  const cleanSection = String(section).replace(/\r\n?/g, '\n').trimEnd()
+  if (!range) {
+    if (!normalized) return `${cleanSection}\n`
+    const sep = normalized.endsWith('\n\n') ? '' : normalized.endsWith('\n') ? '\n' : '\n\n'
+    return `${normalized}${sep}${cleanSection}\n`
   }
-  let end = lines.length
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^## /.test(lines[i])) { end = i; break }
+
+  const before = lines.slice(0, range.start)
+  const after = lines.slice(range.end)
+  const sectionLines = cleanSection.split('\n')
+  if (after.length === 0) {
+    return `${[...before, ...sectionLines].join('\n')}\n`
   }
-  const hasFollowing = end < lines.length
-  const replacement = hasFollowing ? [...section.trimEnd().split('\n'), ''] : section.trimEnd().split('\n')
-  lines.splice(start, end - start, ...replacement)
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '') + '\n'
+  return [...before, ...sectionLines, '', ...after].join('\n')
 }
 
 export function extractPrincipleBlock(base, principleId) {
@@ -142,10 +155,11 @@ export function upsertPrincipleBlock(base, principle) {
   const block = renderPrincipleBlock(principle)
   const id = validPrincipleId(principle.id)
   const normalized = String(base ?? '').replace(/\r\n?/g, '\n')
-  const existingRe = new RegExp(`<!-- ws-principle:start:${escapeRegExp(id)} -->[\\s\\S]*?<!-- ws-principle:end:${escapeRegExp(id)} -->`, 'g')
-  if (existingRe.test(normalized)) {
-    const replaced = normalized.replace(existingRe, block)
-    return replaced.replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '') + '\n'
+  const existingRe = new RegExp(`<!-- ws-principle:start:${escapeRegExp(id)} -->[\\s\\S]*?<!-- ws-principle:end:${escapeRegExp(id)} -->`)
+  const match = existingRe.exec(normalized)
+  if (match) {
+    // 仅原位替换该准则托管段，绝不改动段外任何字符或空行
+    return `${normalized.slice(0, match.index)}${block}${normalized.slice(match.index + match[0].length)}`
   }
   const existingSection = extractPrinciplesSection(normalized)
   if (existingSection) {
@@ -160,9 +174,25 @@ export function removePrincipleBlock(base, principleId) {
   const id = validPrincipleId(principleId)
   if (!id) throw new TypeError('无效的准则标识')
   const normalized = String(base ?? '').replace(/\r\n?/g, '\n')
-  const existingRe = new RegExp(`\\n?<!-- ws-principle:start:${escapeRegExp(id)} -->[\\s\\S]*?<!-- ws-principle:end:${escapeRegExp(id)} -->\\n?`, 'g')
-  if (!existingRe.test(normalized)) return normalized
-  const stripped = normalized.replace(existingRe, '\n\n').replace(/\n{3,}/g, '\n\n')
+  const existingRe = new RegExp(`<!-- ws-principle:start:${escapeRegExp(id)} -->[\\s\\S]*?<!-- ws-principle:end:${escapeRegExp(id)} -->`)
+  const match = existingRe.exec(normalized)
+  if (!match) return normalized
+  const start = match.index
+  const end = start + match[0].length
+  const prefix = normalized.slice(0, start)
+  const suffix = normalized.slice(end)
+  let stripped
+  if (prefix.endsWith('\n\n')) {
+    stripped = prefix.slice(0, -2) + suffix
+  } else if (suffix.startsWith('\n\n')) {
+    stripped = prefix + suffix.slice(2)
+  } else if (prefix.endsWith('\n')) {
+    stripped = prefix.slice(0, -1) + suffix
+  } else if (suffix.startsWith('\n')) {
+    stripped = prefix + suffix.slice(1)
+  } else {
+    stripped = prefix + suffix
+  }
   const section = extractPrinciplesSection(stripped)
   if (section) {
     // 若 ## 个人写作准则 节内已无任何准则段或作者手写内容，则一并清理空标题与默认提示行
@@ -175,5 +205,5 @@ export function removePrincipleBlock(base, principleId) {
       return replacePrinciplesSection(stripped, null)
     }
   }
-  return stripped.replace(/\s+$/, '') + '\n'
+  return stripped
 }

@@ -90,6 +90,16 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   const onInvitePrinciple = seed => openPrincipleDraft(seed)
   const appliedSkills = insights?.appliedPrincipleSkills ?? { writer: [], headline: [] }
   const supportsManagedSkills = insights?.supportsManagedSkills !== false
+  const orphanSkillBlocks = React.useMemo(() => {
+    const known = new Set(principlesList.map(p => p.id))
+    const out = []
+    for (const target of ['writer', 'headline']) {
+      for (const id of appliedSkills[target] ?? []) {
+        if (id && !known.has(id)) out.push({ id, target })
+      }
+    }
+    return out
+  }, [appliedSkills, principlesList])
   const openSkillPreview = async ({ principleId, target = 'writer', mode = 'apply' }) => {
     setSkillPreviewLoading(true)
     setSkillPreviewError('')
@@ -104,12 +114,18 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   }
   const confirmSkillPreview = async () => {
     if (!skillPreview || skillPreview.managedSupported === false) return
-    const action = skillPreview.mode === 'withdraw' ? withdrawPrincipleSkillWrite : applyPrincipleSkillWrite
-    const res = await action({
-      principleId: skillPreview.principleId,
-      target: skillPreview.target,
-      expectedHash: skillPreview.baseHash,
-    })
+    const res = skillPreview.mode === 'withdraw'
+      ? await withdrawPrincipleSkillWrite({
+        principleId: skillPreview.principleId,
+        target: skillPreview.target,
+        expectedHash: skillPreview.baseHash,
+      })
+      : await applyPrincipleSkillWrite({
+        principleId: skillPreview.principleId,
+        target: skillPreview.target,
+        expectedHash: skillPreview.baseHash,
+        expectedRevision: skillPreview.principleVersion,
+      })
     if (res.ok) {
       setSkillPreview(null)
       setSkillPreviewError('')
@@ -1106,9 +1122,14 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
                     onClick={() => openPrincipleDraft({ id: p.id, revision: p.revision, name: p.name, scope: p.scope, action: p.action, exception: p.exception ?? '', evidenceIds: p.evidenceIds ?? [] })}>
                     编辑 / 补例外
                   </button>
-                  <button type="button" className="ws-link" disabled={Boolean(pending)}
-                    onClick={() => void mutateGrowth('principle.delete', { id: p.id })}>
-                    删除
+                  <button
+                    type="button"
+                    className="ws-link"
+                    disabled={Boolean(pending) || inWriter || inHeadline}
+                    title={inWriter || inHeadline ? `请先从 ${skillTags.join('、')} 撤回该准则后再删除` : undefined}
+                    onClick={() => void mutateGrowth('principle.delete', { id: p.id })}
+                  >
+                    {inWriter || inHeadline ? '先撤回技能再删除' : '删除'}
                   </button>
                 </div>
               </li>
@@ -1116,6 +1137,27 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
             })}
           </ul>
         ) : <p className="ws-muted ws-small">还没有个人写作准则。可以从上方达标规律整理，或随时点「手动新建准则」。</p>}
+        {supportsManagedSkills && orphanSkillBlocks.length ? (
+          <div className="ws-methods-ev-row" aria-label="孤立技能托管段">
+            <strong>技能文件中残留已删除准则的托管段（{orphanSkillBlocks.length} 处）</strong>
+            <p className="ws-muted ws-small">这些准则已不在当前列表里（例如在另一台设备已删除），但本机技能文件中仍保留着对应托管段，可在此安全撤回。</p>
+            <ul className="ws-methods-ev-list">
+              {orphanSkillBlocks.map(item => (
+                <li key={`${item.target}:${item.id}`} className="ws-small">
+                  <code>{item.id}</code>（位于 <code>{item.target}.md</code>）
+                  <button
+                    type="button"
+                    className="ws-link"
+                    disabled={Boolean(pending) || skillPreviewLoading}
+                    onClick={() => void openSkillPreview({ principleId: item.id, target: item.target, mode: 'withdraw' })}
+                  >
+                    从 {item.target}.md 撤回（先看预览）
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </section>
     </div>
   )

@@ -55,17 +55,23 @@ export function extractInsightsSection(base) {
 
 export function replaceInsightsSection(base, section) {
   const normalized = String(base ?? '').replace(/\r\n?/g, '\n')
+  const cleanSection = String(section ?? '').replace(/\r\n?/g, '\n').trimEnd()
   const lines = normalized.split('\n')
   const start = lines.findIndex(line => /^## 数据复盘规则\s*$/.test(line))
-  if (start === -1) return `${normalized.replace(/\s+$/, '')}\n\n${section}\n`
+  if (start === -1) {
+    if (!normalized) return `${cleanSection}\n`
+    const sep = normalized.endsWith('\n\n') ? '' : normalized.endsWith('\n') ? '\n' : '\n\n'
+    return `${normalized}${sep}${cleanSection}\n`
+  }
   let end = lines.length
   for (let i = start + 1; i < lines.length; i++) {
     if (/^## /.test(lines[i])) { end = i; break }
   }
-  const hasFollowing = end < lines.length
-  const replacement = hasFollowing ? [...section.split('\n'), ''] : section.split('\n')
-  lines.splice(start, end - start, ...replacement)
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n')
+  const before = lines.slice(0, start)
+  const after = lines.slice(end)
+  const sectionLines = cleanSection.split('\n')
+  if (after.length === 0) return `${[...before, ...sectionLines].join('\n')}\n`
+  return [...before, ...sectionLines, '', ...after].join('\n')
 }
 
 async function atomicWrite(filePath, content) {
@@ -700,15 +706,27 @@ export async function previewPrincipleSkill(skillsDir, principle, { target = 'wr
   return previewManagedSkillEdit(skillsDir, cleanTarget, buildPrincipleTransform(principle, cleanMode))
 }
 
-/** 经作者确认后按准则 ID 写入/更新目标技能的唯一托管段（外部改动返回 409）。 */
+/** 经作者确认后按准则 ID 写入/更新目标技能的唯一托管段（文件外部改动或准则版本变化均返回 409）。 */
 export async function applyPrincipleSkill(
   skillsDir,
   principle,
-  { target = 'writer', expectedHash, confirmed = false, writeImpl = writeFile, renameImpl = rename } = {},
+  { target = 'writer', expectedHash, expectedRevision, confirmed = false, writeImpl = writeFile, renameImpl = rename } = {},
 ) {
   const cleanTarget = assertPrincipleTarget(target)
   if (principle?.needsReview) {
     throw Object.assign(new Error('该准则来源证据已变更，请先复核确认后再写入长期技能。'), { status: 409 })
+  }
+  const currentRevision = Number.isInteger(principle?.revision) ? principle.revision : 0
+  if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+    const freshPreview = await previewPrincipleSkill(skillsDir, principle, { target: cleanTarget, mode: 'apply' })
+    throw Object.assign(
+      new Error('该条个人准则已更新，请重新核对最新差异后再确认写入。'),
+      {
+        status: 409,
+        code: 'PRINCIPLE_VERSION_CONFLICT',
+        preview: freshPreview,
+      },
+    )
   }
   return applyManagedSkillEdit(skillsDir, cleanTarget, {
     expectedHash,
