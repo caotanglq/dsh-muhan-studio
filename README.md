@@ -19,6 +19,7 @@
     <a href="#六大工坊">六大工坊</a> &nbsp;·&nbsp;
     <a href="#外部-agent-与-cli">外部 Agent 与 CLI</a> &nbsp;·&nbsp;
     <a href="#配置与架构">配置与架构</a> &nbsp;·&nbsp;
+    <a href="docs/review-growth-guide.md">复盘成长指南</a> &nbsp;·&nbsp;
     <a href="docs/cloud-sync-guide.md">云端同步指南</a> &nbsp;·&nbsp;
     <a href="#作者与交流">作者与交流</a> &nbsp;·&nbsp;
     <a href="SPONSOR.md">赞赏支持</a>
@@ -344,7 +345,7 @@ agy plugin uninstall wechat-studio
   <h4>数据复盘 &amp; 个人写作风格</h4>
   <p>在「本期文章」展开任意文章，选择仅看数据、关联稿件或粘贴正文，也可以尝试读取公众号公开链接。点击生成后，写作模型会收到发表标题、统计指标、你选定的正文以及该篇已确认采用的写作尝试。单次点击收藏好句与点评，按稿件题材（<code>reviewTopic</code>）带入下一篇初稿、拟标题或改稿对话，并由你手动确认实际采用；发表后分层对照「首七天同口径」与「单篇明细快照（显式标出导出日龄）」并冻结判断快照。在「我的写法」中可纯本地手选跨篇批注与反例（可选开启 AI 分组提议：默认关闭，先看发送预览且每次最多 20 条，只发 <code>id / part / 短引文 / 摘要</code>，不含全稿、私有备注或其他收藏，模型仅返回 ID 分组），将验证过的习惯沉淀为按题材触发、可随时停用的个人写作准则；写进 <code>skills/writer.md</code> 或 <code>skills/headline.md</code> 与整体规律共用同一差异预览、哈希冲突检测、备份与单段撤回通道。单篇报告缓存留在本机，收藏、尝试、判断与已保留摘录随 <code>insights.json</code> 同步。</p>
   <img src="https://raw.githubusercontent.com/lqshow/dsh-wechat-studio/main/docs/assets/insights.webp" alt="数据复盘：编辑部摘要、核心指标、每日阅读趋势、流量来源占比与单篇明细补齐" width="100%">
-  <p>导入公众号后台 XLS（数据趋势 / 用户增长 / 单篇明细），按题材与标题套路对比前 7 天表现，把「下一篇试什么」回流到稿面；支持投喂 <strong>1–5 篇过往文章</strong>提炼个人写作口吻，并固化为本地 Skill。</p>
+  <p>导入公众号后台 XLS（数据趋势 / 用户增长 / 单篇明细），按题材与标题套路对比前 7 天表现，把「下一篇试什么」回流到稿面；支持投喂 <strong>1–5 篇过往文章</strong>提炼个人写作口吻，并固化为本地 Skill。完整的四阶段闭环、双口径规则与技能写入安全边界见 <a href="docs/review-growth-guide.md"><strong>复盘与个人写作体系指南</strong></a>。</p>
 </td>
 </tr>
 </table>
