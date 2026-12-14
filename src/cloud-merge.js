@@ -1248,8 +1248,23 @@ function mergeInsightsExperiments(baseList, localList, remoteList, newUuid, summ
     const adoptionChangedLocal = adoptionKeys.some(k => !deepEqual(lItem[k], bItem?.[k]))
     const adoptionChangedRemote = adoptionKeys.some(k => !deepEqual(rItem[k], bItem?.[k]))
     const semanticConflict = (draftChangedLocal && adoptionChangedRemote) || (draftChangedRemote && adoptionChangedLocal)
+    const decisionDivergence = !semanticConflict
+      && !draftChangedLocal
+      && !draftChangedRemote
+      && Boolean(lItem.activeDecisionId && rItem.activeDecisionId && lItem.activeDecisionId !== rItem.activeDecisionId)
     if (!res.conflict && !semanticConflict) {
       merged.push(res.value)
+    } else if (decisionDivergence) {
+      merged.push({
+        ...cloneValue(rItem),
+        decisionConflict: true,
+        conflictingDecisionIds: [...new Set([rItem.activeDecisionId, lItem.activeDecisionId].filter(Boolean))],
+      })
+      summaryConflicts.push({
+        kind: 'insights-decision-fork',
+        sourcePath: 'insights.json',
+        detail: `复盘实验（${id}）两端各自保存了不同判断，已保留两条历史记录并标记待确认，确认前不计入规律`,
+      })
     } else {
       merged.push(cloneValue(rItem))
       const copy = { ...cloneValue(lItem), id: newUuid() }

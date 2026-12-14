@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { blockKind, HOOKS, HOOK_IDS, plainOf } from './article.js'
 import { BANNER_STYLES } from './banner.js'
 import { STYLE_NAMES, THEME_NAMES } from './layout.js'
+import { resolveExperimentPair } from './review-growth/comparison.js'
+import { isDecisionStale } from './review-growth/decisions.js'
 import { parseWorkbook } from './xls.js'
 
 const BUNDLED = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills')
@@ -337,6 +339,65 @@ export function buildInsights(state, drafts, range = 'all') {
       if (draftIdSet.has(draftId) && experimentIdSet.has(attemptId)) primaryAttemptByDraft[draftId] = attemptId
     }
   }
+  const draftsList = (() => {
+    const boundBy = new Map()
+    for (const row of allRows) {
+      if (row.articleId && !boundBy.has(row.articleId)) boundBy.set(row.articleId, { key: row.key, title: row.title })
+    }
+    return drafts.map(d => {
+      const texts = (d.blocks ?? []).map(b => b?.text?.trim()).filter(t =>
+        t && !['media', 'comment', 'placeholder', 'rule', 'code'].includes(blockKind(t)))
+      let chars = 0
+      let excerpt = ''
+      for (const t of texts) {
+        const plain = plainOf(t).replace(/\s+/g, ' ').trim()
+        if (!plain) continue
+        chars += plain.length
+        if (!excerpt && blockKind(t) !== 'heading') excerpt = plain.slice(0, 88)
+      }
+      if (!excerpt && texts.length) excerpt = plainOf(texts[0]).replace(/\s+/g, ' ').trim().slice(0, 88)
+      const bound = boundBy.get(d.id)
+      return {
+        id: d.id,
+        title: d.title || '未命名文章',
+        hook: d.hook ?? null,
+        reviewTopic: d.reviewTopic ?? '',
+        chars,
+        excerpt,
+        updatedAt: d.updatedAt ?? d.createdAt ?? null,
+        publishedAt: d.publishedAt ?? null,
+        archived: Boolean(d.archivedAt),
+        matchedKey: bound?.key ?? null,
+        matchedTitle: bound?.title ?? null,
+      }
+    })
+  })()
+  const rawDecisions = state.reviewDecisions && typeof state.reviewDecisions === 'object' && !Array.isArray(state.reviewDecisions)
+    ? state.reviewDecisions
+    : {}
+  const reviewDecisions = {}
+  const expById = new Map(experiments.map(e => [e.id, e]))
+  for (const [id, dec] of Object.entries(rawDecisions)) {
+    if (!dec || typeof dec !== 'object') continue
+    const exp = expById.get(dec.experimentId)
+    let stale = false
+    if (exp) {
+      const pairInfo = resolveExperimentPair({ experiment: exp, details, drafts: draftsList })
+      const metric = dec.primaryMetric ?? exp.primaryMetric ?? null
+      const liveCmp = metric && ['reads7', 'shareRate'].includes(metric) ? pairInfo.comparisons[metric] : null
+      const currentPair = liveCmp && Number.isFinite(liveCmp.delta)
+        ? { before: liveCmp.before, after: liveCmp.after, delta: liveCmp.delta }
+        : null
+      const sourceWindow = pairInfo.sourceWindow
+        ? { ...pairInfo.sourceWindow, dates: pairInfo.sourceCheck?.dates ?? [] }
+        : null
+      const targetWindow = pairInfo.next?.score
+        ? { ...pairInfo.next.score, dates: pairInfo.targetCheck?.dates ?? [] }
+        : null
+      stale = isDecisionStale(dec, { currentPair, sourceWindow, targetWindow })
+    }
+    reviewDecisions[id] = { ...dec, stale }
+  }
   return {
     hasData: Boolean(tendency || state.growth || details.length),
     details,
@@ -344,6 +405,7 @@ export function buildInsights(state, drafts, range = 'all') {
     savedLessons,
     draftReferences,
     primaryAttemptByDraft,
+    reviewDecisions,
     topicOptions: [...new Set([
       ...details.map(d => String(d.topic ?? '').trim()),
       ...drafts.map(d => String(d.reviewTopic ?? '').trim()),
@@ -364,39 +426,7 @@ export function buildInsights(state, drafts, range = 'all') {
     compare, calendar, rules,
     rulesInsufficient: rules.length === 0,
     unmatched: allRows.filter(r => !r.matched),
-    drafts: (() => {
-      const boundBy = new Map()
-      for (const row of allRows) {
-        if (row.articleId && !boundBy.has(row.articleId)) boundBy.set(row.articleId, { key: row.key, title: row.title })
-      }
-      return drafts.map(d => {
-        const texts = (d.blocks ?? []).map(b => b?.text?.trim()).filter(t =>
-          t && !['media', 'comment', 'placeholder', 'rule', 'code'].includes(blockKind(t)))
-        let chars = 0
-        let excerpt = ''
-        for (const t of texts) {
-          const plain = plainOf(t).replace(/\s+/g, ' ').trim()
-          if (!plain) continue
-          chars += plain.length
-          if (!excerpt && blockKind(t) !== 'heading') excerpt = plain.slice(0, 88)
-        }
-        if (!excerpt && texts.length) excerpt = plainOf(texts[0]).replace(/\s+/g, ' ').trim().slice(0, 88)
-        const bound = boundBy.get(d.id)
-        return {
-          id: d.id,
-          title: d.title || '未命名文章',
-          hook: d.hook ?? null,
-          reviewTopic: d.reviewTopic ?? '',
-          chars,
-          excerpt,
-          updatedAt: d.updatedAt ?? d.createdAt ?? null,
-          publishedAt: d.publishedAt ?? null,
-          archived: Boolean(d.archivedAt),
-          matchedKey: bound?.key ?? null,
-          matchedTitle: bound?.title ?? null,
-        }
-      })
-    })(),
+    drafts: draftsList,
     minSample: MIN_SAMPLE,
   }
 }

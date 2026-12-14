@@ -388,8 +388,11 @@ test('单篇明细可独立导入，匹配后保留趋势表口径，重导保�
   assert.equal(experiment.draftId, null)
   const nextDraft = createArticle({ topic: '下一篇工具实测' })
   await store.update(state => { state.articles.push(nextDraft) })
-  await insRequest(deps, 'insights/experiment', { post: { ...experiment, draftId: nextDraft.id } })
-  const reviewed = await insRequest(deps, 'insights/experiment', { post: { ...experiment, draftId: nextDraft.id, result: 'observe' } })
+  const linked = await insRequest(deps, 'insights/experiment', { post: { ...experiment, draftId: nextDraft.id } })
+  const adopted = await insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: experiment.id, draftId: nextDraft.id, adoption: 'used', actual: '', expectedRevision: linked.experiments[0].revision } },
+  })
+  const reviewed = await insRequest(deps, 'insights/experiment', { post: { ...adopted.experiments[0], draftId: nextDraft.id, result: 'observe' } })
   assert.equal(reviewed.experiments[0].result, 'observe')
   const edited = await insRequest(deps, 'insights/experiment', { post: { ...reviewed.experiments[0], action: '首屏改放操作视频' } })
   assert.equal(edited.experiments[0].result, null)
@@ -1245,4 +1248,127 @@ test('2A 回归：收藏原句直接提升为本篇尝试、新稿双路径自�
     post: { key: revDetail.key, articleKey: art2.key },
   })
   assert.equal(afterReverseMatch.drafts.find(d => d.id === emptyTopicDraft.id).reviewTopic, '深度拆解')
+})
+
+test('Task 10 保存判断与不可变快照：服务端重算、拒假数字、幂等/版本/重导过时检测、重新打开不删历史', async () => {
+  const { route } = await import('../src/host.js')
+  const root = mkdtempSync(join(tmpdir(), 'ws-growth-t10-'))
+  const store = new Store(root)
+  const d0 = { ...createArticle({ title: '原稿' }), id: 'd_src', publishedAt: '2026-10-01' }
+  const d1 = { ...createArticle({ title: '新稿' }), id: 'd_nxt', publishedAt: '2026-10-10', reviewTopic: '实测' }
+  await store.update(s => { s.articles.push(d0, d1) })
+  const deps = { ...insDeps(store), route }
+  const makeWeekXls = (title, startDate, readsPerDay, sharesPerDay) => {
+    const rows = [
+      [null, title],
+      [null, '数据概况'],
+      [null, '数据指标', '数值'],
+      [null, '阅读(人)', readsPerDay * 7],
+      [null, '阅读数据趋势明细'],
+      [null, '日期', '传播渠道', '阅读人数', '分享人数'],
+    ]
+    for (let i = 0; i < 7; i++) {
+      const dt = new Date(`${startDate}T00:00:00Z`)
+      dt.setUTCDate(dt.getUTCDate() + i)
+      rows.push([null, dt.toISOString().slice(0, 10), '全部', readsPerDay, sharesPerDay])
+    }
+    return makeXls([{ name: '单篇', rows }])
+  }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const artSrc = view0.articles[0]
+  const artNxt = view0.articles[1]
+  await insRequest(deps, 'insights/match', { post: { key: artSrc.key, articleId: d0.id } })
+  await insRequest(deps, 'insights/match', { post: { key: artNxt.key, articleId: d1.id } })
+  const vSrc = await insRequest(deps, 'insights/import?name=src.xls', { raw: makeWeekXls(artSrc.title, artSrc.publishedAt, 100, 6) })
+  const vNxt = await insRequest(deps, 'insights/import?name=nxt.xls', { raw: makeWeekXls(artNxt.title, artNxt.publishedAt, 150, 8) })
+  const srcDetail = vNxt.details.find(d => d.title === artSrc.title)
+  const nxtDetail = vNxt.details.find(d => d.title === artNxt.title)
+
+  const created = await insRequest(deps, 'insights/experiment', {
+    post: { sourceKey: srcDetail.key, action: '首段直接放结果截图', draftId: d1.id, primaryMetric: 'reads7' },
+  })
+  const exp = created.experiments[0]
+
+  // 旧路径不得绕过采用校验写结论
+  await assert.rejects(insRequest(deps, 'insights/experiment', {
+    post: { id: exp.id, action: exp.action, draftId: d1.id, result: 'repeat' },
+  }), { status: 400 })
+
+  // 未确认采用不能保存判断
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'decision.save', payload: { experimentId: exp.id, result: 'repeat', reason: '想再试', expectedRevision: exp.revision } },
+  }), { status: 400 })
+
+  // 确认采用
+  const usedView = await insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: exp.id, draftId: d1.id, adoption: 'used', actual: '首屏放了截图', expectedRevision: exp.revision } },
+  })
+  const usedExp = usedView.experiments[0]
+
+  // 拒绝客户端伪造数字
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'decision.save', payload: { experimentId: exp.id, result: 'repeat', reason: '伪造', pair: { before: 1, after: 9999, delta: 9998 }, expectedRevision: usedExp.revision } },
+  }), { status: 400 })
+
+  // 保存判断（服务端从同份状态重算 reads7：700 -> 1050, delta = +350），支持 requestId 幂等
+  const savePayload = {
+    experimentId: exp.id,
+    result: 'repeat',
+    reason: '阅读明显更高，但同时改了标题',
+    otherChanges: ['标题更具体'],
+    expectedRevision: usedExp.revision,
+    previousId: null,
+    requestId: 'dec_req_1',
+    expectedPrimaryMetric: 'reads7',
+    expectedSourceVersion: srcDetail.importedAt,
+    expectedTargetVersion: nxtDetail.importedAt,
+  }
+  const saved1 = await insRequest(deps, 'insights/growth', { post: { op: 'decision.save', payload: savePayload } })
+  const saved2 = await insRequest(deps, 'insights/growth', { post: { op: 'decision.save', payload: savePayload } })
+  assert.equal(Object.keys(saved2.reviewDecisions).length, 1)
+  const decId = saved1.experiments[0].activeDecisionId
+  const dec = saved1.reviewDecisions[decId]
+  assert.equal(dec.basis, 'data')
+  assert.equal(dec.pair.before, 700)
+  assert.equal(dec.pair.after, 1050)
+  assert.equal(dec.pair.delta, 350)
+  assert.equal(dec.stale, false)
+
+  // 同 requestId 不同载荷拒绝（409）
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'decision.save', payload: { ...savePayload, result: 'stop' } },
+  }), { status: 409 })
+
+  // 重导相同数值（仅 importedAt 变）：不标过时
+  await insRequest(deps, 'insights/import?name=nxt-same.xls', { raw: makeWeekXls(artNxt.title, artNxt.publishedAt, 150, 8) })
+  const afterSameReimport = await insRequest(deps, 'insights/data')
+  assert.equal(afterSameReimport.reviewDecisions[decId].stale, false)
+
+  // 重导不同数值：标注 stale=true，且原始快照数字不变
+  await insRequest(deps, 'insights/import?name=nxt-changed.xls', { raw: makeWeekXls(artNxt.title, artNxt.publishedAt, 200, 8) })
+  const afterChangedReimport = await insRequest(deps, 'insights/data')
+  assert.equal(afterChangedReimport.reviewDecisions[decId].stale, true)
+  assert.equal(afterChangedReimport.reviewDecisions[decId].pair.after, 1050)
+
+  // 保存前传入过期的 targetVersion 返回 409
+  const reopened = await insRequest(deps, 'insights/growth', {
+    post: { op: 'decision.reopen', payload: { experimentId: exp.id, expectedRevision: saved1.experiments[0].revision } },
+  })
+  assert.equal(reopened.experiments[0].result, null)
+  assert.equal(reopened.experiments[0].activeDecisionId, null)
+  // 历史判断保留不删
+  assert.ok(reopened.reviewDecisions[decId])
+
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'decision.save', payload: { experimentId: exp.id, result: 'observe', reason: '重新看', expectedRevision: reopened.experiments[0].revision, expectedTargetVersion: nxtDetail.importedAt } },
+  }), { status: 409 })
+
+  // 显式自评传 basis: 'self'，pair 为 null
+  const selfSaved = await insRequest(deps, 'insights/growth', {
+    post: { op: 'decision.save', payload: { experimentId: exp.id, result: 'observe', reason: '主观感受不错', basis: 'self', expectedRevision: reopened.experiments[0].revision } },
+  })
+  const dec2Id = selfSaved.experiments[0].activeDecisionId
+  assert.equal(selfSaved.reviewDecisions[dec2Id].basis, 'self')
+  assert.equal(selfSaved.reviewDecisions[dec2Id].pair, null)
+  assert.equal(Object.keys(selfSaved.reviewDecisions).length, 2)
 })

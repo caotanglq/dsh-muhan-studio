@@ -1254,3 +1254,38 @@ test('Task 2 review growth collections merge by stable id, prefer delete on less
   assert.equal(mergedExps[1].draftId, 'draft_old')
   assert.equal(mergedExps[1].adoption, 'used')
 })
+
+test('Task 10 并发判断分叉保留两条 reviewDecisions 并标记 decisionConflict', async () => {
+  const base = {
+    v: 1, tendency: null, growth: null, matches: {}, hooks: {}, details: [],
+    experiments: [{ id: 'e1', action: '先放截图', draftId: 'd1', adoption: 'used', result: null, activeDecisionId: null, revision: 2 }],
+    reviewDecisions: {},
+  }
+  const local = {
+    ...base,
+    experiments: [{ ...base.experiments[0], result: 'repeat', activeDecisionId: 'dec_L', revision: 3 }],
+    reviewDecisions: { dec_L: { id: 'dec_L', experimentId: 'e1', result: 'repeat', reason: '本机觉得值得再试' } },
+  }
+  const remote = {
+    ...base,
+    experiments: [{ ...base.experiments[0], result: 'stop', activeDecisionId: 'dec_R', revision: 3 }],
+    reviewDecisions: { dec_R: { id: 'dec_R', experimentId: 'e1', result: 'stop', reason: '远端觉得到此为止' } },
+  }
+  const plan = await planThreeWayMerge({
+    baseFiles: { 'insights.json': jsonMeta(base) },
+    localFiles: { 'insights.json': jsonMeta(local) },
+    remoteFiles: { 'insights.json': jsonMeta(remote) },
+    readBaseJson: async () => base,
+    readLocalJson: async () => local,
+    readRemoteJson: async () => remote,
+    deviceShortId: 'devA',
+    now: new Date('2026-12-14T11:00:00.000Z'),
+  })
+  const merged = plan.mergedJson.get('insights.json')
+  assert.ok(merged.reviewDecisions.dec_L)
+  assert.ok(merged.reviewDecisions.dec_R)
+  assert.equal(merged.experiments.length, 1)
+  assert.equal(merged.experiments[0].decisionConflict, true)
+  assert.deepEqual(merged.experiments[0].conflictingDecisionIds, ['dec_R', 'dec_L'])
+  assert.equal(plan.summary.conflicts.some(c => c.kind === 'insights-decision-fork'), true)
+})

@@ -53,6 +53,8 @@ import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
 import { ensureMigratedLessons, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
 import { newAttemptFields, normalizePrimaryMetric, recordUse, REVIEW_PARTS } from './review-growth/attempts.js'
+import { resolveExperimentPair } from './review-growth/comparison.js'
+import { decisionSnapshot, evidenceSignature } from './review-growth/decisions.js'
 import { normalizeReviewTopic, REFERENCE_STATES, referenceKey } from './review-growth/references.js'
 import { applyRule, buildInsights, enrichRows, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
@@ -2285,6 +2287,144 @@ export async function route(deps, req, res) {
         })
         return json(res, 200, await insightsView(deps, body.range))
       }
+      if (op === 'decision.save') {
+        const FORBIDDEN_NUM_KEYS = ['pair', 'before', 'after', 'delta', 'sourceWindow', 'targetWindow', 'reads', 'shares', 'shareRate']
+        if (FORBIDDEN_NUM_KEYS.some(k => Object.hasOwn(payload, k))) {
+          throw Object.assign(new Error('不允许客户端直接提交对照数值，请由服务端重新计算'), { status: 400 })
+        }
+        const experimentId = typeof payload.experimentId === 'string' ? payload.experimentId.trim() : ''
+        const result = payload.result
+        const reason = payload.reason === undefined ? '' : payload.reason
+        const basisMode = payload.basis === undefined ? 'auto' : payload.basis
+        const expectedRevision = payload.expectedRevision
+        const previousId = payload.previousId === undefined ? undefined : (payload.previousId || null)
+        const requestId = typeof payload.requestId === 'string' && payload.requestId.trim() ? payload.requestId.trim().slice(0, 80) : null
+        const expectedPrimaryMetric = payload.expectedPrimaryMetric === undefined ? undefined : (payload.expectedPrimaryMetric || null)
+        const expectedSignature = typeof payload.expectedEvidenceSignature === 'string' ? payload.expectedEvidenceSignature : null
+        const expectedSourceVersion = payload.expectedSourceVersion === undefined ? undefined : (payload.expectedSourceVersion || null)
+        const expectedTargetVersion = payload.expectedTargetVersion === undefined ? undefined : (payload.expectedTargetVersion || null)
+        const otherChanges = Array.isArray(payload.otherChanges)
+          ? payload.otherChanges.map(v => String(v ?? '').trim().slice(0, 60)).filter(Boolean).slice(0, 8)
+          : []
+        if (!experimentId || !['repeat', 'observe', 'stop'].includes(result) || typeof reason !== 'string' || reason.length > 500 || !['auto', 'data', 'self'].includes(basisMode)) {
+          throw Object.assign(new Error('请检查本次判断参数'), { status: 400 })
+        }
+        if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 0)) {
+          throw Object.assign(new Error('无效的版本号'), { status: 400 })
+        }
+        await deps.insightsStore.update(async state => {
+          const decisions = state.reviewDecisions ??= {}
+          if (requestId) {
+            const dup = Object.values(decisions).find(d => d?.requestId === requestId)
+            if (dup) {
+              const same = dup.experimentId === experimentId
+                && dup.result === result
+                && dup.reason === reason.trim()
+                && (basisMode === 'auto' || dup.basis === basisMode)
+              if (!same) throw Object.assign(new Error('重复提交了不同内容的判断，请刷新后重试'), { status: 409 })
+              return
+            }
+          }
+          const items = state.experiments ?? []
+          const exp = items.find(e => e.id === experimentId)
+          if (!exp) throw Object.assign(new Error('找不到这条尝试'), { status: 404 })
+          if (exp.adoption !== 'used') {
+            throw Object.assign(new Error('请先确认「我已采用」后再保存判断'), { status: 400 })
+          }
+          const curRev = exp.revision ?? 0
+          if (expectedRevision !== undefined && expectedRevision !== curRev) {
+            throw Object.assign(new Error('这条尝试已被其他操作更新，请刷新后重试'), { status: 409 })
+          }
+          if (previousId !== undefined && previousId !== (exp.activeDecisionId ?? null)) {
+            throw Object.assign(new Error('当前生效判断已变化，请刷新后再保存'), { status: 409 })
+          }
+          if (expectedPrimaryMetric !== undefined && expectedPrimaryMetric !== (exp.primaryMetric ?? null)) {
+            throw Object.assign(new Error('主要观察指标已被修改，请刷新后核对再保存'), { status: 409 })
+          }
+          const articles = (await store.read()).articles
+          const view = buildInsights(state, articles)
+          const pairInfo = resolveExperimentPair({
+            experiment: exp,
+            details: view.details,
+            drafts: view.drafts,
+          })
+          const curSourceVer = pairInfo.source?.importedAt ?? null
+          const curTargetVer = pairInfo.targetDetail?.importedAt ?? null
+          if (expectedSourceVersion !== undefined && expectedSourceVersion !== curSourceVer) {
+            throw Object.assign(new Error('原稿明细已更新，请核对最新数字后再保存判断'), { status: 409 })
+          }
+          if (expectedTargetVersion !== undefined && expectedTargetVersion !== curTargetVer) {
+            throw Object.assign(new Error('新稿明细已更新，请核对最新数字后再保存判断'), { status: 409 })
+          }
+          const metric = exp.primaryMetric ?? null
+          const liveCmp = metric && ['reads7', 'shareRate'].includes(metric) ? pairInfo.comparisons[metric] : null
+          const livePair = basisMode === 'self'
+            ? null
+            : (liveCmp && Number.isFinite(liveCmp.delta)
+              ? { metric, basis: liveCmp.basis, before: liveCmp.before, after: liveCmp.after, delta: liveCmp.delta }
+              : null)
+          if (basisMode === 'data' && !livePair) {
+            throw Object.assign(new Error('当前主指标尚不可比，可改选作者自评或补齐数据'), { status: 409 })
+          }
+          const sourceWindow = pairInfo.sourceWindow
+            ? { ...pairInfo.sourceWindow, dates: pairInfo.sourceCheck?.dates ?? [] }
+            : null
+          const targetWindow = pairInfo.next?.score
+            ? { ...pairInfo.next.score, dates: pairInfo.targetCheck?.dates ?? [] }
+            : null
+          if (expectedSignature !== null) {
+            const liveSig = evidenceSignature({ primaryMetric: metric, pair: livePair, sourceWindow, targetWindow })
+            if (liveSig !== expectedSignature) {
+              throw Object.assign(new Error('对照数字已发生变化，请核对最新数据后再保存判断'), { status: 409 })
+            }
+          }
+          const decisionId = randomUUID()
+          const snapshot = decisionSnapshot(exp, livePair, result, reason, {
+            id: decisionId,
+            ...(requestId ? { requestId } : {}),
+            sourceKey: pairInfo.source?.key ?? exp.sourceKey ?? null,
+            sourceArticleKey: pairInfo.source?.articleKey ?? exp.sourceArticleKey ?? null,
+            targetKey: pairInfo.targetDetail?.key ?? null,
+            targetArticleKey: pairInfo.targetDetail?.articleKey ?? null,
+            draftId: exp.draftId ?? null,
+            topic: pairInfo.targetDetail?.topic || pairInfo.savedDraft?.reviewTopic || pairInfo.source?.topic || '',
+            sourceWindow,
+            targetWindow,
+            otherChanges,
+            decidedAt: new Date().toISOString(),
+            previousId: exp.activeDecisionId ?? null,
+          })
+          decisions[decisionId] = snapshot
+          exp.result = result
+          exp.activeDecisionId = decisionId
+          exp.revision = curRev + 1
+          delete exp.decisionConflict
+          delete exp.conflictingDecisionIds
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
+      if (op === 'decision.reopen') {
+        const experimentId = typeof payload.experimentId === 'string' ? payload.experimentId.trim() : ''
+        const expectedRevision = payload.expectedRevision
+        if (!experimentId) throw Object.assign(new Error('缺少尝试标识'), { status: 400 })
+        if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 0)) {
+          throw Object.assign(new Error('无效的版本号'), { status: 400 })
+        }
+        await deps.insightsStore.update(state => {
+          const exp = (state.experiments ?? []).find(e => e.id === experimentId)
+          if (!exp) throw Object.assign(new Error('找不到这条尝试'), { status: 404 })
+          const curRev = exp.revision ?? 0
+          if (expectedRevision !== undefined && expectedRevision !== curRev) {
+            throw Object.assign(new Error('这条尝试已被其他操作更新，请刷新后重试'), { status: 409 })
+          }
+          exp.result = null
+          exp.activeDecisionId = null
+          exp.revision = curRev + 1
+          delete exp.decisionConflict
+          delete exp.conflictingDecisionIds
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
       throw Object.assign(new Error(`不支持的复盘成长操作：${op}`), { status: 400 })
     }
     case 'insights/experiment':
@@ -2344,6 +2484,10 @@ export async function route(deps, req, res) {
         const result = existing && !draftChanged && existing.action === action ? body.result ?? null : null
         if (result != null && !Object.hasOwn(EXPERIMENT_RESULTS, result)) {
           throw Object.assign(new Error('请选一个有效结论'), { status: 400 })
+        }
+        // 新实验不得绕过采用校验直接通过旧保存路径写结论
+        if (result != null && existing && Object.hasOwn(existing, 'adoption') && existing.adoption !== 'used' && result !== existing.result) {
+          throw Object.assign(new Error('请先确认「我已采用」后再保存判断'), { status: 400 })
         }
         let methodId = existing?.methodId
         if (!methodId) {
