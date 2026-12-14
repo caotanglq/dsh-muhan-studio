@@ -37,6 +37,7 @@ const SLOT_ID_SET = new Set(MODEL_SLOT_IDS)
 
 const TASK_TO_SLOT = {
   'article-review': 'write',
+  'review-grouping': 'write',
   draft: 'write',
   chat: 'write',
   fix: 'write',

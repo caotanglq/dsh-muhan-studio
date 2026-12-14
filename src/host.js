@@ -51,7 +51,7 @@ import {
 import { END_MARK_STYLE_IDS, IMAGE_FRAME_STYLE_IDS, normalizeEndMark, normalizeImageFrame, STYLES, THEMES, detectionText, renderLayout, resolveLayoutPreferences, themeColors } from './layout.js'
 import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
-import { ensureMigratedLessons, listGrowthCandidates, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache, resolveReviewNoteExcerpt } from './article-review.js'
+import { ensureMigratedLessons, listGrowthCandidates, proposeEvidenceGroups, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache, resolveReviewNoteExcerpt } from './article-review.js'
 import { newAttemptFields, normalizePrimaryMetric, recordUse, REVIEW_PARTS } from './review-growth/attempts.js'
 import { resolveExperimentPair } from './review-growth/comparison.js'
 import { decisionSnapshot, evidenceSignature } from './review-growth/decisions.js'
@@ -2196,6 +2196,16 @@ export async function route(deps, req, res) {
       return json(res, 200, await reviewArticle(deps, body))
     case 'insights/growth-candidates':
       return json(res, 200, await listGrowthCandidates(deps, { preferredVersions: body?.preferredVersions }))
+    case 'insights/group-propose': {
+      const controller = new AbortController()
+      const onClose = () => { if (!res.writableEnded) controller.abort() }
+      res.on?.('close', onClose)
+      try {
+        return json(res, 200, await proposeEvidenceGroups({ ...deps, signal: controller.signal }, body))
+      } finally {
+        res.off?.('close', onClose)
+      }
+    }
     case 'insights/growth': {
       const op = typeof body?.op === 'string' ? body.op : ''
       const payload = body?.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : null

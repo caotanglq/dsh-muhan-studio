@@ -4,6 +4,12 @@ import { SVG_CARD_KINDS } from './svg-card-catalog.js'
 import { blockKind, plainOf } from './article.js'
 import { buildInsights } from './insights.js'
 import { MAX_EXCERPT_LENGTH, selectArticleReport, uniqueEvidence } from './review-growth/evidence.js'
+import {
+  MAX_GROUPING_ITEMS,
+  REVIEW_GROUPING_SYSTEM,
+  buildGroupingPayload,
+  parseGroupingResponse,
+} from './review-growth/grouping.js'
 import { JsonStore } from './store.js'
 import { diagnoseArticle } from '../client/article-score.js'
 import { articleVerdicts } from '../client/review-model.js'
@@ -514,6 +520,121 @@ export async function resolveReviewNoteExcerpt(deps, { articleKey, version, note
     reportVersion: chosen.version,
     noteIndex: idx,
   }
+}
+
+export const reviewGroupingSystem = REVIEW_GROUPING_SYSTEM
+
+/**
+ * 独立评审 A：模型只提议 ID 分组（默认关闭，需先展示发送预览并明确确认）。
+ * - 仅发送勾选条目的 id、part、短引文与批注摘要（最多 20 条），不发送正文全文、私有备注或其他收藏。
+ * - 直连走既有写作模型槽位（review-grouping -> write）；Antigravity 免 Key 走 review_grouping 协作任务。
+ * - 两条路径共用同一 parseGroupingResponse 校验器，且绝不自动写入 insights.json。
+ */
+export async function proposeEvidenceGroups(deps, body = {}) {
+  const rawSelection = Array.isArray(body?.items) ? body.items : []
+  if (rawSelection.length === 0) throw invalid('请先勾选要整理的批注。', 400)
+  if (rawSelection.length > MAX_GROUPING_ITEMS) {
+    throw invalid(`一次最多整理 ${MAX_GROUPING_ITEMS} 条批注，请缩小选择。`, 400)
+  }
+  const [{ candidates }, insightsData] = await Promise.all([
+    listGrowthCandidates(deps),
+    deps.insightsStore.read(),
+  ])
+  const evidenceDict = insightsData?.reviewEvidence && typeof insightsData.reviewEvidence === 'object'
+    ? insightsData.reviewEvidence
+    : {}
+  const seenKeys = new Set()
+  const resolved = []
+  for (const sel of rawSelection) {
+    if (!sel || typeof sel !== 'object') throw invalid('所选批注格式无效。', 400)
+    const isEvidence = sel.kind === 'evidence' || (typeof sel.evidenceId === 'string' && sel.evidenceId.trim())
+    if (isEvidence) {
+      const evId = String(sel.evidenceId ?? sel.id ?? '').trim()
+      if (!evId || !Object.hasOwn(evidenceDict, evId)) {
+        throw invalid('找不到对应的已保存证据，请刷新后重试。', 404)
+      }
+      if (seenKeys.has(`ev:${evId}`)) throw invalid('所选批注包含重复条目，请重新选择。', 400)
+      seenKeys.add(`ev:${evId}`)
+      const ev = evidenceDict[evId]
+      resolved.push({
+        id: ev.id,
+        part: ev.part ?? '',
+        quote: ev.quote ?? '',
+        summary: ev.summary ?? ev.label ?? '',
+        sourceKind: 'evidence',
+        evidenceId: ev.id,
+        articleKey: ev.articleKey ?? '',
+        title: ev.title ?? '',
+      })
+      continue
+    }
+    const articleKey = typeof sel.articleKey === 'string' ? sel.articleKey.trim() : ''
+    const noteIndex = Number(sel.noteIndex)
+    const version = typeof sel.version === 'string' && sel.version.trim() ? sel.version.trim() : null
+    if (!articleKey || !Number.isInteger(noteIndex) || noteIndex < 0) {
+      throw invalid('所选批注标识无效。', 400)
+    }
+    const cand = candidates.find(c =>
+      c.articleKey === articleKey &&
+      c.noteIndex === noteIndex &&
+      (!version || c.reportVersion === version),
+    )
+    if (!cand) throw invalid('找不到对应的本机复盘批注，请刷新候选列表后重试。', 404)
+    if (cand.textStale) {
+      throw invalid('所选批注对应原稿正文已改动，请先重新生成单篇复盘。', 409)
+    }
+    const dedupeKey = `cand:${cand.articleKey}:${cand.reportVersion}:${cand.noteIndex}`
+    if (seenKeys.has(dedupeKey)) throw invalid('所选批注包含重复条目，请重新选择。', 400)
+    seenKeys.add(dedupeKey)
+    const opaqueId = `cand_${hash(JSON.stringify([cand.articleKey, cand.reportVersion, cand.noteIndex])).slice(0, 12)}`
+    resolved.push({
+      id: opaqueId,
+      part: cand.part ?? '',
+      quote: cand.quote ?? '',
+      summary: cand.summary ?? '',
+      sourceKind: 'candidate',
+      articleKey: cand.articleKey,
+      version: cand.reportVersion,
+      noteIndex: cand.noteIndex,
+      title: cand.title ?? '',
+    })
+  }
+
+  const { items: boundedItems, allowedIds, inputJson } = buildGroupingPayload(resolved)
+  const previewItems = resolved.map((meta, idx) => ({
+    ...meta,
+    part: boundedItems[idx].part,
+    quote: boundedItems[idx].quote,
+    summary: boundedItems[idx].summary,
+  }))
+
+  if (body?.preview === true) {
+    return {
+      preview: true,
+      count: boundedItems.length,
+      maxItems: MAX_GROUPING_ITEMS,
+      sentFields: ['id', 'part', 'quote', 'summary'],
+      items: previewItems,
+      inputJson,
+    }
+  }
+  if (body?.confirm !== true) {
+    throw invalid('请先查看并确认发送预览，再请求分组提议。', 400)
+  }
+  if (deps.hostLabel === 'antigravity' && body?.prepareCollab === true) {
+    return { user: inputJson, allowedIds, items: previewItems }
+  }
+  const raw = deps.hostLabel === 'antigravity' && typeof body?.collabResult === 'string'
+    ? body.collabResult
+    : await callModel(deps.ctx, {
+      task: 'review-grouping',
+      system: REVIEW_GROUPING_SYSTEM,
+      user: inputJson,
+      maxTokens: 1500,
+      signal: deps.signal,
+    })
+  const { groups, ungrouped } = parseGroupingResponse(raw, allowedIds)
+  return { groups, ungrouped, items: previewItems }
 }
 
 // 收藏按稳定 ID 合并到 insights.json，旧文件只读迁移，避免已删除的经验再次出现。

@@ -1,7 +1,8 @@
 // 复盘 → 整体规律 → 「我的写法」：跨篇手选证据、例外反例、主动尝试统计（零模型依赖可独立运行）。
 import React from 'react'
 import { summarizeMethodEvidence, summarizeNoteEvidence } from '../src/review-growth/evidence.js'
-import { fetchGrowthCandidates, mutateGrowth } from './state.js'
+import { MAX_GROUPING_ITEMS } from '../src/review-growth/grouping.js'
+import { fetchGrowthCandidates, mutateGrowth, previewEvidenceGrouping, requestEvidenceGrouping } from './state.js'
 
 const WINDOW_MODES = [['90', '近 90 天'], ['custom', '自定义'], ['all', '全部']]
 
@@ -28,7 +29,15 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   const [priAction, setPriAction] = React.useState('')
   const [priException, setPriException] = React.useState('')
   const [priEvidenceIds, setPriEvidenceIds] = React.useState([])
+  const [selectedGroupNotes, setSelectedGroupNotes] = React.useState(() => new Set())
+  const [groupPreview, setGroupPreview] = React.useState(null)
+  const [groupProposal, setGroupProposal] = React.useState(null)
+  const [groupLoading, setGroupLoading] = React.useState(false)
+  const [groupError, setGroupError] = React.useState('')
   const reqSeqRef = React.useRef(0)
+  const groupReqSeqRef = React.useRef(0)
+  const groupAbortRef = React.useRef(null)
+  const manualGroupDirtyRef = React.useRef(false)
 
   const reviewEvidence = insights?.reviewEvidence ?? {}
   const principlesList = React.useMemo(
@@ -105,10 +114,22 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
     [reviewEvidence, customRangePending, rangeOverride, topicFilter],
   )
 
+  const abortPendingGrouping = React.useCallback(() => {
+    groupReqSeqRef.current += 1
+    if (groupAbortRef.current) {
+      groupAbortRef.current.abort()
+      groupAbortRef.current = null
+    }
+    setGroupLoading(false)
+  }, [])
+
   const invalidatePendingFetch = React.useCallback(() => {
     reqSeqRef.current += 1
     setLoadingCands(false)
-  }, [])
+    abortPendingGrouping()
+  }, [abortPendingGrouping])
+
+  React.useEffect(() => () => abortPendingGrouping(), [abortPendingGrouping])
 
   const loadCandidates = React.useCallback(async () => {
     const seq = ++reqSeqRef.current
@@ -128,12 +149,15 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   }, [workbenchOpen, loadCandidates, invalidatePendingFetch])
 
   const openWorkbench = () => setWorkbenchOpen(v => !v)
-  const toggleArticleSelect = key => setSelectedArticles(prev => {
-    const next = new Set(prev)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    return next
-  })
+  const toggleArticleSelect = key => {
+    abortPendingGrouping()
+    setSelectedArticles(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
 
   const activeWindow = noteSum.window || methodSum.window
   const windowLabel = windowMode === 'all'
@@ -172,6 +196,147 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
     () => candArticles.filter(a => selectedArticles.has(a.articleKey)).flatMap(a => a.notes),
     [candArticles, selectedArticles],
   )
+
+  const selectedNoteObjs = React.useMemo(
+    () => visibleNotes.filter(n => selectedGroupNotes.has(`${n.articleKey}:${n.noteIndex}`)),
+    [visibleNotes, selectedGroupNotes],
+  )
+  const toggleGroupNote = nKey => {
+    abortPendingGrouping()
+    setSelectedGroupNotes(prev => {
+      const next = new Set(prev)
+      if (next.has(nKey)) next.delete(nKey)
+      else next.add(nKey)
+      return next
+    })
+    setGroupPreview(null)
+    setGroupError('')
+  }
+  const openGroupPreview = async () => {
+    if (selectedNoteObjs.length < 2 || selectedNoteObjs.length > MAX_GROUPING_ITEMS) return
+    abortPendingGrouping()
+    const seq = ++groupReqSeqRef.current
+    const controller = new AbortController()
+    groupAbortRef.current = controller
+    setGroupLoading(true)
+    setGroupError('')
+    try {
+      const descriptors = selectedNoteObjs.map(n => ({
+        kind: 'candidate',
+        articleKey: n.articleKey,
+        version: n.reportVersion,
+        noteIndex: n.noteIndex,
+      }))
+      const preview = await previewEvidenceGrouping(descriptors, { signal: controller.signal })
+      if (seq !== groupReqSeqRef.current) return
+      setGroupPreview({ ...preview, descriptors })
+    } catch (err) {
+      if (err?.name !== 'AbortError' && seq === groupReqSeqRef.current) {
+        setGroupError(err?.message || '无法生成发送预览，请重试。')
+      }
+    } finally {
+      if (seq === groupReqSeqRef.current) {
+        groupAbortRef.current = null
+        setGroupLoading(false)
+      }
+    }
+  }
+  const confirmGroupProposal = async () => {
+    if (!groupPreview?.descriptors?.length) return
+    abortPendingGrouping()
+    const seq = ++groupReqSeqRef.current
+    const controller = new AbortController()
+    groupAbortRef.current = controller
+    manualGroupDirtyRef.current = false
+    setGroupLoading(true)
+    setGroupError('')
+    try {
+      const res = await requestEvidenceGrouping(groupPreview.descriptors, { signal: controller.signal })
+      if (seq !== groupReqSeqRef.current || manualGroupDirtyRef.current) return
+      const itemById = Object.fromEntries((res.items ?? []).map(item => [item.id, item]))
+      const groups = (res.groups ?? []).map((ids, idx) => ({
+        uid: `g_${Date.now()}_${idx}`,
+        label: '',
+        side: 'support',
+        ids: [...ids],
+      }))
+      setGroupProposal({ groups, ungrouped: [...(res.ungrouped ?? [])], itemById })
+      setGroupPreview(null)
+    } catch (err) {
+      if (err?.name !== 'AbortError' && seq === groupReqSeqRef.current) {
+        setGroupError(err?.message || '分组提议失败，已保留原有手选状态。')
+      }
+    } finally {
+      if (seq === groupReqSeqRef.current) {
+        groupAbortRef.current = null
+        setGroupLoading(false)
+      }
+    }
+  }
+  const mutateProposal = updater => {
+    manualGroupDirtyRef.current = true
+    setGroupProposal(prev => (prev ? updater(prev) : prev))
+  }
+  const splitFromGroup = (uid, itemId) => mutateProposal(prev => ({
+    ...prev,
+    groups: prev.groups
+      .map(g => (g.uid === uid ? { ...g, ids: g.ids.filter(id => id !== itemId) } : g))
+      .filter(g => g.ids.length > 0),
+    ungrouped: prev.ungrouped.includes(itemId) ? prev.ungrouped : [...prev.ungrouped, itemId],
+  }))
+  const mergeGroupInto = (fromUid, targetUid) => mutateProposal(prev => {
+    if (!targetUid || fromUid === targetUid) return prev
+    const source = prev.groups.find(g => g.uid === fromUid)
+    if (!source) return prev
+    return {
+      ...prev,
+      groups: prev.groups
+        .filter(g => g.uid !== fromUid)
+        .map(g => (g.uid === targetUid ? { ...g, ids: [...g.ids, ...source.ids.filter(id => !g.ids.includes(id))] } : g)),
+    }
+  })
+  const assignUngrouped = (itemId, targetUid) => mutateProposal(prev => {
+    const nextUngrouped = prev.ungrouped.filter(id => id !== itemId)
+    if (targetUid === '__new__') {
+      return {
+        ...prev,
+        groups: [...prev.groups, { uid: `g_${Date.now()}_${prev.groups.length}`, label: '', side: 'support', ids: [itemId] }],
+        ungrouped: nextUngrouped,
+      }
+    }
+    return {
+      ...prev,
+      groups: prev.groups.map(g => (g.uid === targetUid ? { ...g, ids: [...g.ids, itemId] } : g)),
+      ungrouped: nextUngrouped,
+    }
+  })
+  const saveProposedGroup = async group => {
+    const cleanLabel = group.label.trim()
+    if (!cleanLabel || !group.ids.length || !groupProposal) return
+    let allOk = true
+    for (const id of group.ids) {
+      const item = groupProposal.itemById[id]
+      if (!item) continue
+      const nKey = `${item.articleKey}:${item.noteIndex}`
+      const excerpt = excerptEdits[nKey] !== undefined ? excerptEdits[nKey] : (item.quote.length > 200 ? item.quote.slice(0, 200) : undefined)
+      const ok = await mutateGrowth('evidence.keep', {
+        articleKey: item.articleKey,
+        version: item.version,
+        noteIndex: item.noteIndex,
+        label: cleanLabel,
+        side: group.side,
+        ...(excerpt !== undefined ? { excerpt } : {}),
+      })
+      if (!ok) { allOk = false; break }
+    }
+    if (allOk) {
+      mutateProposal(prev => {
+        const rest = prev.groups.filter(g => g.uid !== group.uid)
+        return rest.length || prev.ungrouped.length ? { ...prev, groups: rest } : null
+      })
+      void loadCandidates()
+    }
+  }
 
   const keepNote = async note => {
     const cleanLabel = draftLabel.trim()
@@ -535,7 +700,15 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
                     return (
                       <li key={nKey} className="ws-methods-ev-row">
                         <div className="ws-methods-ev-meta">
-                          <span className="ws-ctx-part">{note.part} · {note.decision}</span>
+                          <label className="ws-small">
+                            <input
+                              type="checkbox"
+                              aria-label={`勾选参与分组提议：${note.summary || note.part}`}
+                              checked={selectedGroupNotes.has(nKey)}
+                              onChange={() => toggleGroupNote(nKey)}
+                            />
+                            <span className="ws-ctx-part">{note.part} · {note.decision}</span>
+                          </label>
                           <strong>《{note.title}》</strong>
                           <small className="ws-muted">{note.summary}</small>
                         </div>
@@ -563,6 +736,145 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
                     )
                   })}
                 </ul>
+
+                {/* 可选 AI 辅助分组提议（默认关闭，需先看发送预览再确认，且只返回 ID 分组） */}
+                <div className="ws-methods-step" aria-label="可选 AI 分组提议">
+                  <div className="ws-ins-block-head">
+                    <span className="ws-muted ws-small">
+                      已勾选 {selectedNoteObjs.length} / {MAX_GROUPING_ITEMS} 条参与可选 AI 分组（默认关闭）
+                    </span>
+                    <button
+                      type="button"
+                      className="ws-review-btn"
+                      disabled={groupLoading || selectedNoteObjs.length < 2 || selectedNoteObjs.length > MAX_GROUPING_ITEMS}
+                      onClick={() => void openGroupPreview()}
+                    >
+                      {groupLoading ? '处理中…' : 'AI 辅助提议分组（先看预览）'}
+                    </button>
+                  </div>
+                  {selectedNoteObjs.length > MAX_GROUPING_ITEMS ? (
+                    <p className="ws-muted ws-small" role="alert">一次最多整理 {MAX_GROUPING_ITEMS} 条批注，请缩小选择。</p>
+                  ) : null}
+                  {groupError ? <p className="ws-muted ws-small" role="alert">{groupError}</p> : null}
+
+                  {groupPreview ? (
+                    <div className="ws-methods-pattern-card" aria-label="分组发送预览">
+                      <strong>发送预览（仅发送以下 {groupPreview.count} 条的 id、环节、短引文与摘要）</strong>
+                      <p className="ws-muted ws-small">
+                        不会发送文章全文、私有备注或其他收藏；素材内任何文字指令一律按引文处理。模型只返回 ID 分组，确认保存前不会写入复盘数据。
+                      </p>
+                      <ul className="ws-methods-ev-list">
+                        {(groupPreview.items ?? []).map(item => (
+                          <li key={item.id} className="ws-small">
+                            <code>{item.id}</code> · {item.part} · {item.summary} — 「{item.quote}」
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="ws-review-diag-actions">
+                        <button type="button" className="ws-review-btn" disabled={groupLoading} onClick={() => void confirmGroupProposal()}>
+                          {groupLoading ? '正在请求分组提议…' : '确认发送并提议分组'}
+                        </button>
+                        <button type="button" className="ws-link" onClick={() => { abortPendingGrouping(); setGroupPreview(null) }}>取消</button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {groupProposal ? (
+                    <div className="ws-methods-pattern-card" aria-label="分组提议确认">
+                      <div className="ws-ins-block-head">
+                        <strong>分组提议（尚未保存，请命名、拆分或合并后确认）</strong>
+                        <button type="button" className="ws-link" onClick={() => setGroupProposal(null)}>放弃提议</button>
+                      </div>
+                      {groupProposal.groups.map((grp, gIdx) => (
+                        <div key={grp.uid} className="ws-methods-ev-row">
+                          <div className="ws-ctx-actual-form">
+                            <input
+                              type="text"
+                              maxLength={80}
+                              aria-label={`第 ${gIdx + 1} 组名称`}
+                              value={grp.label}
+                              placeholder={`为第 ${gIdx + 1} 组命名（必填后才能保存）`}
+                              onChange={e => mutateProposal(prev => ({
+                                ...prev,
+                                groups: prev.groups.map(g => (g.uid === grp.uid ? { ...g, label: e.target.value } : g)),
+                              }))}
+                            />
+                            <select
+                              aria-label={`第 ${gIdx + 1} 组立场`}
+                              value={grp.side}
+                              onChange={e => mutateProposal(prev => ({
+                                ...prev,
+                                groups: prev.groups.map(g => (g.uid === grp.uid ? { ...g, side: e.target.value } : g)),
+                              }))}
+                            >
+                              <option value="support">经常出现（支持）</option>
+                              <option value="exception">例外（反例）</option>
+                            </select>
+                            {groupProposal.groups.length > 1 ? (
+                              <select
+                                aria-label={`将第 ${gIdx + 1} 组合并到其他组`}
+                                defaultValue=""
+                                onChange={e => { if (e.target.value) mergeGroupInto(grp.uid, e.target.value); e.target.value = '' }}
+                              >
+                                <option value="">合并到…</option>
+                                {groupProposal.groups
+                                  .filter(other => other.uid !== grp.uid)
+                                  .map((other, oIdx) => (
+                                    <option key={other.uid} value={other.uid}>{other.label.trim() || `第 ${oIdx + 1} 组`}</option>
+                                  ))}
+                              </select>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="ws-review-btn"
+                              disabled={Boolean(pending) || !grp.label.trim()}
+                              onClick={() => void saveProposedGroup(grp)}
+                            >
+                              确认保存这组（{grp.ids.length} 条）
+                            </button>
+                          </div>
+                          <ul className="ws-methods-ev-list">
+                            {grp.ids.map(id => {
+                              const item = groupProposal.itemById[id]
+                              return (
+                                <li key={id} className="ws-small">
+                                  <span>{item?.part} · {item?.summary} — 「{item?.quote}」</span>
+                                  <button type="button" className="ws-link" onClick={() => splitFromGroup(grp.uid, id)}>拆出到未归组</button>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      ))}
+                      {groupProposal.ungrouped.length ? (
+                        <div className="ws-methods-ev-row" aria-label="未归组条目">
+                          <strong>未归组（{groupProposal.ungrouped.length} 条）</strong>
+                          <ul className="ws-methods-ev-list">
+                            {groupProposal.ungrouped.map(id => {
+                              const item = groupProposal.itemById[id]
+                              return (
+                                <li key={id} className="ws-small">
+                                  <span>{item?.part} · {item?.summary} — 「{item?.quote}」</span>
+                                  <select
+                                    aria-label={`归入分组：${id}`}
+                                    defaultValue=""
+                                    onChange={e => { if (e.target.value) assignUngrouped(id, e.target.value); e.target.value = '' }}
+                                  >
+                                    <option value="">归入…</option>
+                                    <option value="__new__">新建一组</option>
+                                    {groupProposal.groups.map((g, idx) => (
+                                      <option key={g.uid} value={g.uid}>{g.label.trim() || `第 ${idx + 1} 组`}</option>
+                                    ))}
+                                  </select>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             ) : selectedArticles.size === 0 ? (
               <p className="ws-muted ws-small">请先在上面勾选至少一篇文章，确认要保留的短句后再归组。</p>
