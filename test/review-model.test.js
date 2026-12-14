@@ -247,4 +247,14 @@ test('experimentProgress 状态口径：结论 > 待关联新稿 > 可以复盘 
   assert.equal(experimentProgress({ experiment: { id: 'e', draftId: 'd1' }, source, details: [source], drafts }).status, '待补齐前 7 天数据')
   assert.equal(experimentProgress({ experiment: { id: 'e', draftId: 'd1' }, source: undefined, details: [next], drafts }).status, '待补齐前 7 天数据')
   assert.equal(experimentProgress({ experiment: null, draftId: 'd1', source, details: [source, next], drafts }).next.detail.key, 'nxt')
+
+  // Task 8：同一天多个全部渠道行冲突不算差值，多个不同发表明细对应同稿标歧义
+  const conflicted = detail('b', 900, { key: 'nxt-bad', draftId: 'd1', publishedAt: '2026-11-10' })
+  conflicted.daily.push({ date: '2026-11-10', channel: '全部', reads: 9999, shares: 1 })
+  assert.equal(experimentProgress({ experiment: { id: 'e', draftId: 'd1' }, source, details: [source, conflicted], drafts }).next, null)
+  const next2 = detail('c', 1200, { key: 'nxt2', draftId: 'd1', publishedAt: '2026-11-12', importedAt: '2026-11-26T00:00:00Z' })
+  const ambig = experimentProgress({ experiment: { id: 'e', draftId: 'd1' }, source, details: [source, next, next2], drafts })
+  assert.equal(ambig.next, null)
+  assert.equal(ambig.ambiguousTargets.length, 2)
+  assert.equal(ambig.status, '多篇候选待手选')
 })

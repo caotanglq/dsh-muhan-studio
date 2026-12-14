@@ -1,3 +1,4 @@
+import { resolveExperimentPair } from '../src/review-growth/comparison.js'
 import { articleWindow, diagnoseArticle, median } from './article-score.js'
 
 export const LOW = -0.3, HIGH = 0.1, STUCK = -0.2, MIN_POOL = 3
@@ -171,13 +172,10 @@ export const EXPERIMENT_RESULTS = { repeat: '值得再试', observe: '继续观�
 
 // 写作尝试的进度：成绩单里的卡片和首页列表共用同一口径。draftId 默认取尝试已存的稿件，表单里改了就传当前值。
 export function experimentProgress({ experiment, draftId = experiment?.draftId ?? '', source, details, drafts }) {
-  const savedDraft = drafts.find(draft => draft.id === draftId)
-  const sourceWindow = source && articleWindow(source, 7)
-  const next = details.filter(detail => savedDraft && detail.draftId === draftId && detail.key !== source?.key &&
-    (!source?.publishedAt || detail.publishedAt >= source.publishedAt))
-    .sort((a, b) => b.importedAt.localeCompare(a.importedAt))
-    .map(detail => ({ detail, score: articleWindow(detail, 7) })).find(row => row.score)
+  const pair = resolveExperimentPair({ experiment, draftId, source, details, drafts })
   const status = experiment?.result ? EXPERIMENT_RESULTS[experiment.result]
-    : !experiment?.draftId ? '待关联新稿' : sourceWindow && next ? '可以复盘' : '待补齐前 7 天数据'
-  return { savedDraft, sourceWindow, next, status }
+    : !experiment?.draftId ? '待关联新稿'
+      : pair.ambiguousTargets.length ? '多篇候选待手选'
+        : pair.sourceWindow && pair.next ? '可以复盘' : '待补齐前 7 天数据'
+  return { ...pair, status }
 }

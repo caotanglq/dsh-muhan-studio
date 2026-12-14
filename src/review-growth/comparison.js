@@ -1,0 +1,175 @@
+// 统一首七天窗口对照、缺日/冲突校验与来源/目标稿配对（零 Node 依赖，前后端共用）。
+import { articleWindow } from '../../client/article-score.js'
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+export function calendarDates(publishedAt, days = 7) {
+  if (typeof publishedAt !== 'string' || !ISO_DATE.test(publishedAt)) return null
+  const start = new Date(`${publishedAt}T00:00:00Z`)
+  if (Number.isNaN(start.getTime()) || start.toISOString().slice(0, 10) !== publishedAt) return null
+  return Array.from({ length: days }, (_, index) => {
+    const d = new Date(start.getTime())
+    d.setUTCDate(d.getUTCDate() + index)
+    return d.toISOString().slice(0, 10)
+  })
+}
+
+export function inspectWeekWindow(detail, days = 7) {
+  if (!detail || typeof detail !== 'object') {
+    return { valid: false, dates: [], missingDates: [], missingShareDates: [], conflictDates: [], window: null, reason: '缺少单篇明细' }
+  }
+  const dates = calendarDates(detail.publishedAt, days)
+  if (!dates) {
+    return { valid: false, dates: [], missingDates: [], missingShareDates: [], conflictDates: [], window: null, reason: '缺少有效发表日期' }
+  }
+  if (!Array.isArray(detail.daily)) {
+    return { valid: false, dates, missingDates: [...dates], missingShareDates: [...dates], conflictDates: [], window: null, reason: '缺少逐日阅读明细' }
+  }
+  const byDate = new Map()
+  const conflictSet = new Set()
+  for (const row of detail.daily) {
+    if (!row || row.channel !== '全部' || typeof row.date !== 'string') continue
+    if (!byDate.has(row.date)) {
+      byDate.set(row.date, row)
+    } else {
+      const prev = byDate.get(row.date)
+      if (prev.reads !== row.reads || prev.shares !== row.shares) conflictSet.add(row.date)
+    }
+  }
+  const conflictDates = dates.filter(d => conflictSet.has(d))
+  const missingDates = dates.filter(d => {
+    const row = byDate.get(d)
+    return !row || row.reads == null || !Number.isFinite(row.reads)
+  })
+  const missingShareDates = dates.filter(d => {
+    const row = byDate.get(d)
+    return !row || row.shares == null || !Number.isFinite(row.shares)
+  })
+  if (conflictDates.length) {
+    return { valid: false, dates, missingDates, missingShareDates, conflictDates, window: null, reason: `存在重复冲突日期：${conflictDates.join('、')}` }
+  }
+  if (missingDates.length) {
+    return { valid: false, dates, missingDates, missingShareDates, conflictDates, window: null, reason: `缺少日期：${missingDates.join('、')}` }
+  }
+  const win = articleWindow(detail, days)
+  return { valid: Boolean(win), dates, missingDates, missingShareDates, conflictDates, window: win, reason: win ? null : '首周数据不完整' }
+}
+
+export function missingWeekDates(source, target, days = 7) {
+  const left = inspectWeekWindow(source, days)
+  const right = inspectWeekWindow(target, days)
+  const parts = []
+  if (left.conflictDates.length) parts.push(`原稿存在冲突日期（${left.conflictDates.join('、')}）`)
+  else if (!left.valid) parts.push(left.missingDates.length ? `原稿缺 ${left.missingDates.join('、')}` : `原稿${left.reason}`)
+  if (right.conflictDates.length) parts.push(`新稿存在冲突日期（${right.conflictDates.join('、')}）`)
+  else if (!right.valid) parts.push(right.missingDates.length ? `新稿缺 ${right.missingDates.join('、')}` : `新稿${right.reason}`)
+  return {
+    sourceMissing: left.missingDates,
+    targetMissing: right.missingDates,
+    sourceConflicts: left.conflictDates,
+    targetConflicts: right.conflictDates,
+    reason: parts.length ? parts.join('；') : null,
+  }
+}
+
+export function compareWeek(a, b, metric) {
+  const key = metric === 'reads7' ? 'reads' : metric === 'shareRate' ? 'shareRate' : null
+  const leftInfo = inspectWeekWindow(a, 7)
+  const rightInfo = inspectWeekWindow(b, 7)
+  const left = leftInfo.window
+  const right = rightInfo.window
+  const before = key ? left?.[key] ?? null : null
+  const after = key ? right?.[key] ?? null : null
+  let reason = null
+  if (!key) reason = '统计时段待核对'
+  else if (leftInfo.conflictDates.length) reason = '原稿首周存在重复冲突日期'
+  else if (rightInfo.conflictDates.length) reason = '新稿首周存在重复冲突日期'
+  else if (!left) reason = '原稿缺首周数据'
+  else if (!right) reason = '新稿缺首周数据'
+  else if (before == null || after == null) reason = '分享数据缺失或阅读为零'
+  return {
+    metric,
+    basis: 'week7',
+    before,
+    after,
+    delta: reason ? null : after - before,
+    reason,
+    sourceMissing: leftInfo.missingDates,
+    targetMissing: rightInfo.missingDates,
+    sourceConflicts: leftInfo.conflictDates,
+    targetConflicts: rightInfo.conflictDates,
+  }
+}
+
+export function resolveExperimentPair({ experiment = null, draftId = experiment?.draftId ?? '', source = null, details = [], drafts = [] } = {}) {
+  const allDetails = Array.isArray(details) ? details : []
+  const allDrafts = Array.isArray(drafts) ? drafts : []
+  const resolvedDraftId = draftId || ''
+  const savedDraft = resolvedDraftId ? (allDrafts.find(d => d?.id === resolvedDraftId) ?? null) : null
+
+  let resolvedSource = source ?? null
+  if (!resolvedSource && experiment?.sourceKey) {
+    resolvedSource = allDetails.find(d => d?.key === experiment.sourceKey) ?? null
+  }
+  if (!resolvedSource && experiment?.sourceArticleKey) {
+    resolvedSource = allDetails
+      .filter(d => d?.articleKey === experiment.sourceArticleKey)
+      .sort((a, b) => String(b.importedAt ?? '').localeCompare(String(a.importedAt ?? '')))[0] ?? null
+  }
+
+  const sourceCheck = resolvedSource ? inspectWeekWindow(resolvedSource, 7) : null
+  const sourceWindow = sourceCheck?.window ?? null
+
+  const candidateRows = savedDraft
+    ? allDetails.filter(d => (
+      d
+      && d.draftId === resolvedDraftId
+      && d.key !== resolvedSource?.key
+      && (!resolvedSource?.articleKey || d.articleKey !== resolvedSource.articleKey)
+      && (!resolvedSource?.draftId || d.draftId !== resolvedSource.draftId)
+      && (!resolvedSource?.publishedAt || !d.publishedAt || d.publishedAt >= resolvedSource.publishedAt)
+    ))
+    : []
+
+  // 按已发表文章标识去重，同一篇只取最新导入的一份；若同一草稿对应多篇不同发表记录则报歧义要求手选
+  const byArticle = new Map()
+  for (const row of [...candidateRows].sort((a, b) => String(b.importedAt ?? '').localeCompare(String(a.importedAt ?? '')))) {
+    const groupKey = row.articleKey || row.key
+    if (!byArticle.has(groupKey)) byArticle.set(groupKey, row)
+  }
+  const distinctTargets = [...byArticle.values()]
+  const ambiguousTargets = distinctTargets.length > 1 ? distinctTargets : []
+  const targetDetail = ambiguousTargets.length === 0 ? (distinctTargets[0] ?? null) : null
+  const targetCheck = targetDetail ? inspectWeekWindow(targetDetail, 7) : null
+  const next = targetDetail && targetCheck?.window ? { detail: targetDetail, score: targetCheck.window } : null
+
+  const comparisons = {
+    reads7: compareWeek(resolvedSource, targetDetail, 'reads7'),
+    shareRate: compareWeek(resolvedSource, targetDetail, 'shareRate'),
+  }
+
+  return {
+    savedDraft,
+    source: resolvedSource,
+    sourceCheck,
+    sourceWindow,
+    targetDetail,
+    targetCheck,
+    next,
+    ambiguousTargets,
+    comparisons,
+  }
+}
+
+export function formatMetricDelta(metric, delta) {
+  if (delta == null || !Number.isFinite(delta)) return '—'
+  const sign = delta > 0 ? '+' : delta < 0 ? '−' : ''
+  if (metric === 'shareRate' || metric === 'completion' || metric === 'openRate') {
+    const pp = Math.abs(Number((delta * 100).toFixed(2)))
+    return `${sign}${pp.toFixed(2)} 个百分点`
+  }
+  if (metric === 'duration') {
+    return `${sign}${Math.abs(Math.round(delta)).toLocaleString('zh-CN')} 秒`
+  }
+  return `${sign}${Math.abs(Math.round(delta)).toLocaleString('zh-CN')}`
+}
