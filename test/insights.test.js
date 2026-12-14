@@ -971,3 +971,165 @@ test('Task 6 实际采用、撤销、本次没试与版本/已判断保护（无
   assert.equal(reloaded.savedLessons[lesson.id].quote, '216 条消息')
   assert.equal(Object.keys(reloaded.draftReferences).length, 1)
 })
+
+test('2A 回归：收藏原句直接提升为本篇尝试、新稿双路径自动绑定待试改法、导入与明细关联双向补齐题材', async () => {
+  const { route } = await import('../src/host.js')
+  const { getCollabPrompt, applyCollabResult } = await import('../antigravity/collab.mjs')
+  const root = mkdtempSync(join(tmpdir(), 'ws-growth-reg-'))
+  const store = new Store(root)
+  const existingDraft = { ...createArticle({ title: '现有草稿' }), id: 'draft_exist', reviewTopic: '工具实测' }
+  await store.update(s => { s.articles.push(existingDraft) })
+  const deps = { ...insDeps(store), route }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const art0 = view0.articles[0]
+  const art1 = view0.articles[1]
+
+  // 1) 收藏原句即使在 tendency 更换后，仍可通过 lessonId 在稿面直接提升为本篇尝试
+  const [lesson] = await insRequest(deps, 'insights/review-lessons', {
+    post: { key: art0.key, title: art0.title, text: '先抛结果再讲背景', part: '开头', quote: '原句示例' },
+  })
+  await deps.insightsStore.update(s => { s.tendency.articles = [art1] })
+  const promoted = await insRequest(deps, 'insights/experiment', {
+    post: {
+      requestId: 'req_promote_lesson',
+      sourceArticleKey: art0.key,
+      lessonId: lesson.id,
+      part: '开头',
+      action: '把实测数据放到首屏',
+      draftId: existingDraft.id,
+      primaryMetric: 'completion',
+      setPrimary: true,
+    },
+  })
+  const promotedExp = promoted.experiments.find(e => e.lessonId === lesson.id)
+  assert.ok(promotedExp)
+  assert.equal(promotedExp.draftId, existingDraft.id)
+  assert.equal(promotedExp.sourceTitle, art0.title)
+  assert.equal(promoted.primaryAttemptByDraft[existingDraft.id], promotedExp.id)
+
+  // 2) 新建文章（直连路径）带入未关联尝试并编辑措辞：建稿后自动绑定 draftId、更新 action 并设为本篇重点
+  const unlinkedRes = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art1.key, action: '原待试改法：精简引言' },
+  })
+  const unlinked1 = unlinkedRes.experiments.find(e => e.action === '原待试改法：精简引言')
+  assert.equal(unlinked1.draftId, null)
+  const createdDirect = await insRequest(deps, 'articles/new', {
+    post: {
+      markdown: '# 直连新稿\n\n第一段实测内容。',
+      titles: false,
+      reviewTopic: '评测',
+      attemptId: unlinked1.id,
+      attemptNote: '微调后的改法：首段直接给对比表',
+    },
+  })
+  const directDraftId = createdDirect.current.id
+  const afterDirect = await insRequest(deps, 'insights/data')
+  const bound1 = afterDirect.experiments.find(e => e.id === unlinked1.id)
+  assert.equal(bound1.draftId, directDraftId)
+  assert.equal(bound1.action, '微调后的改法：首段直接给对比表')
+  assert.equal(afterDirect.primaryAttemptByDraft[directDraftId], unlinked1.id)
+
+  // 3) 新建文章（Antigravity 免 Key 协作路径）通过 prompt 快照回传并自动绑定待试改法与题材
+  const unlinkedRes2 = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: art1.key, action: '原待试改法2：结尾留互动问题' },
+  })
+  const unlinked2 = unlinkedRes2.experiments.find(e => e.action === '原待试改法2：结尾留互动问题')
+  const prompt = await getCollabPrompt({
+    store,
+    root,
+    task: 'draft',
+    params: {
+      title: '协作新稿',
+      brief: '一段素材',
+      reviewTopic: '经验总结',
+      attemptId: unlinked2.id,
+      attemptNote: '结尾留一个二选一问题',
+    },
+  })
+  assert.match(prompt.user, /结尾留一个二选一问题/)
+  assert.match(prompt.applyHint, new RegExp(unlinked2.id))
+
+  const invokeHandler = async (_h, { method = 'GET', path: p, body }) => {
+    let status = 200
+    let text = ''
+    const req = {
+      method,
+      url: `/wechat-studio/${p}`,
+      headers: { host: 'localhost' },
+      [Symbol.asyncIterator]: async function* () {
+        if (body !== undefined) yield Buffer.from(JSON.stringify(body))
+      },
+    }
+    const res = {
+      headersSent: false,
+      setHeader() {},
+      writeHead(code) { status = code },
+      end(chunk = '') { text += String(chunk) },
+    }
+    await route(deps, req, res)
+    return { ok: status >= 200 && status < 300, status, body: text ? JSON.parse(text) : {} }
+  }
+  const applied = await applyCollabResult({
+    store,
+    root,
+    invokeHandler,
+    getHandler: () => null,
+    task: 'draft',
+    result: { markdown: '# 协作新稿正文\n\n结尾你更倾向哪种方案？' },
+  })
+  const agyDraftId = applied.articleId
+  const afterAgy = await insRequest(deps, 'insights/data')
+  const bound2 = afterAgy.experiments.find(e => e.id === unlinked2.id)
+  assert.equal(bound2.draftId, agyDraftId)
+  assert.equal(bound2.action, '结尾留一个二选一问题')
+  assert.equal(afterAgy.primaryAttemptByDraft[agyDraftId], unlinked2.id)
+  assert.equal(afterAgy.drafts.find(d => d.id === agyDraftId).reviewTopic, '经验总结')
+
+  // 4) 题材双向补齐：草稿已有 reviewTopic，导入单篇明细并经 detail-match 关联后自动补齐 detail.topic；反之 detail 有 topic 时也补齐空 draft.reviewTopic
+  const detailXls = title => makeXls([{ name: '单篇', rows: [
+    [null, title],
+    [null, '数据概况'],
+    [null, '数据指标', '数值'],
+    [null, '完读率', '0.12'],
+    [null, '阅读(人)', 1200],
+    [null, '阅读数据趋势明细'],
+    [null, '日期', '传播渠道', '阅读人数', '分享人数'],
+    [null, '2026-10-01', '全部', 100, 7],
+  ] }])
+  await insRequest(deps, 'insights/import?name=t2.xls', { raw: tendencyXls() })
+  await insRequest(deps, 'insights/match', { post: { key: art0.key, articleId: existingDraft.id } })
+  // 导入一份不自动匹配的明细，再通过 detail-match 手动关联到 art0（art0 已关联 existingDraft，reviewTopic = '工具实测'）
+  const importedDetail = await insRequest(deps, 'insights/import?name=d-unmatched.xls', {
+    raw: detailXls('未自动匹配的明细标题'),
+  })
+  const unmatchedDetail = importedDetail.details.find(d => d.title === '未自动匹配的明细标题')
+  assert.equal(unmatchedDetail.topic ?? null, null)
+  const afterDetailMatch = await insRequest(deps, 'insights/detail-match', {
+    post: { key: unmatchedDetail.key, articleKey: art0.key },
+  })
+  assert.equal(afterDetailMatch.details.find(d => d.key === unmatchedDetail.key).topic, '工具实测')
+
+  // 导入即自动匹配场景：新草稿已有 reviewTopic，直接导入同名 detail -> 导入当下就补齐 detail.topic
+  const autoDraft = { ...createArticle({ title: '自动匹配测试稿' }), id: 'draft_auto', reviewTopic: '教程' }
+  const emptyTopicDraft = { ...createArticle({ title: '空题材草稿' }), id: 'draft_empty_topic' }
+  await store.update(s => { s.articles.push(autoDraft, emptyTopicDraft) })
+  await insRequest(deps, 'insights/match', { post: { key: art1.key, articleId: autoDraft.id } })
+  const importedAuto = await insRequest(deps, 'insights/import?name=d-auto.xls', {
+    raw: detailXls(art1.title),
+  })
+  const autoDetail = importedAuto.details.find(d => d.title === art1.title)
+  assert.equal(autoDetail.topic, '教程')
+
+  // 反向补齐：明细已有 topic，经 detail-match 关联到空 reviewTopic 的草稿 -> 自动回填 draft.reviewTopic
+  const art2 = view0.articles[2]
+  await insRequest(deps, 'insights/match', { post: { key: art2.key, articleId: emptyTopicDraft.id } })
+  const importedWithTopic = await insRequest(deps, 'insights/import?name=d-reverse.xls', {
+    raw: detailXls('反向补齐明细'),
+  })
+  const revDetail = importedWithTopic.details.find(d => d.title === '反向补齐明细')
+  await insRequest(deps, 'insights/detail-topic', { post: { key: revDetail.key, topic: '深度拆解' } })
+  const afterReverseMatch = await insRequest(deps, 'insights/detail-match', {
+    post: { key: revDetail.key, articleKey: art2.key },
+  })
+  assert.equal(afterReverseMatch.drafts.find(d => d.id === emptyTopicDraft.id).reviewTopic, '深度拆解')
+})

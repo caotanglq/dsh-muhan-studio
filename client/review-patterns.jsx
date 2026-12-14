@@ -26,9 +26,9 @@ export function Experiments({ experiments, details, drafts, onOpen, renderPendin
           </>
           return <li key={item.id}>
             {source ? <button type="button" className="ws-review-line ws-calm-row" onClick={() => onOpen(source.key, 'score', null, item.id)}>{body}</button>
-               : item.sourceArticleKey && renderPending ? <details className="ws-review-diag">
+               : (item.sourceArticleKey || item.lessonId) && renderPending ? <details className="ws-review-diag">
                 <summary className="ws-review-line">{body}</summary>
-                <small>来自《{item.sourceTitle}》 · 待补原稿明细</small>
+                <small>{item.sourceTitle ? `来自《${item.sourceTitle}》` : '来自收藏原句'} · 待补原稿明细</small>
                 {renderPending(item)}
               </details> : <div className="ws-review-line">{body}</div>}
           </li>

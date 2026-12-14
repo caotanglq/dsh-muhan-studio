@@ -1,8 +1,9 @@
 // 稿面侧栏「本篇带着什么」卡片：把复盘里关联本篇的尝试、收藏原句、题材标签、以前的结论和同题材开头摆在改稿旁边。
 import React from 'react'
+import { PRIMARY_METRIC_LABELS, PRIMARY_METRICS } from '../src/review-growth/attempts.js'
 import { buildDraftContext } from './insights-context-model.js'
 import { EXPERIMENT_RESULTS } from './insights.jsx'
-import { act, getState, loadInsights, mutateGrowth, setState, useStudio } from './state.js'
+import { act, getState, loadInsights, mutateGrowth, saveInsightExperiment, setState, useStudio } from './state.js'
 import { todayJump } from './today-model.js'
 
 const PICK_PARTS = ['全部', '选题', '标题', '开头', '正文', '结尾', '通用']
@@ -14,7 +15,16 @@ export function InsightsContextCard({ article }) {
   const [showPicker, setShowPicker] = React.useState(false)
   const [partFilter, setPartFilter] = React.useState('全部')
   const [topicInput, setTopicInput] = React.useState(article.reviewTopic ?? '')
-  React.useEffect(() => { setTopicInput(article.reviewTopic ?? '') }, [article.id, article.reviewTopic])
+  const [promotingId, setPromotingId] = React.useState(null)
+  const [promoteAction, setPromoteAction] = React.useState('')
+  const [promoteMetric, setPromoteMetric] = React.useState('')
+  const [promotePrimary, setPromotePrimary] = React.useState(true)
+  const promoteReqIdRef = React.useRef(null)
+  React.useEffect(() => {
+    setTopicInput(article.reviewTopic ?? '')
+    setPromotingId(null)
+    promoteReqIdRef.current = null
+  }, [article.id, article.reviewTopic])
   // 复盘数据读不到就不出卡片，不提示加载或错误。
   React.useEffect(() => { if (!getState().insights) void loadInsights() }, [])
   const context = React.useMemo(
@@ -22,7 +32,8 @@ export function InsightsContextCard({ article }) {
     [article.publishedAt, article.id, insights],
   )
   if (!context) return null
-  const { attempts, attemptMetaById = {}, pinnedReferences, pickableLessons, lessons, opening } = context
+  const { attempts, attemptMetaById = {}, primaryAttemptId = null, pinnedReferences, pickableLessons, lessons, opening } = context
+  const existingPrimaryAttempt = primaryAttemptId ? attempts.find(item => item.id === primaryAttemptId) : null
   const topicOptions = insights?.topicOptions ?? []
   const topicDirty = topicInput.trim() !== (article.reviewTopic ?? '')
   const seed = ({ action, quote = '' }) => setState({
@@ -37,6 +48,37 @@ export function InsightsContextCard({ article }) {
     event.preventDefault()
     if (!topicDirty) return
     await act('articles/review-topic', { id: article.id, reviewTopic: topicInput.trim() })
+  }
+  const startPromote = ref => {
+    if (promotingId === ref.id) {
+      setPromotingId(null)
+      promoteReqIdRef.current = null
+      return
+    }
+    setPromotingId(ref.id)
+    setPromoteAction(ref.text)
+    setPromoteMetric('')
+    setPromotePrimary(true)
+    promoteReqIdRef.current = `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  }
+  const submitPromote = async (event, ref) => {
+    event.preventDefault()
+    const clean = promoteAction.trim()
+    if (!clean) return
+    const ok = await saveInsightExperiment({
+      requestId: promoteReqIdRef.current ?? undefined,
+      sourceArticleKey: ref.key || undefined,
+      lessonId: ref.id,
+      part: ref.part && ref.part !== '通用' ? ref.part : '',
+      action: clean,
+      draftId: article.id,
+      primaryMetric: promoteMetric || null,
+      setPrimary: existingPrimaryAttempt ? promotePrimary : true,
+    })
+    if (ok) {
+      setPromotingId(null)
+      promoteReqIdRef.current = null
+    }
   }
 
   return <section className="ws-ctx-card" aria-label="本篇带着什么">
@@ -71,6 +113,7 @@ export function InsightsContextCard({ article }) {
             key={item.id}
             item={item}
             meta={attemptMetaById[item.id] ?? { adoption: 'pending', actual: '', revision: 0 }}
+            multiple={attempts.length > 1}
             draftId={article.id}
             busy={pending === 'insights/growth'}
             from={from(item)}
@@ -102,11 +145,46 @@ export function InsightsContextCard({ article }) {
               {ref.title ? <span className="ws-muted ws-small">来自《{ref.title}》</span> : null}
               <div className="ws-ctx-actions">
                 <button type="button" className="ws-link" onClick={() => seed({ action: ref.text, quote: ref.quote })}>改稿时带上</button>
+                <button type="button" className="ws-link" disabled={Boolean(pending)} aria-expanded={promotingId === ref.id}
+                  onClick={() => startPromote(ref)}>{promotingId === ref.id ? '收起设尝试' : '设为本篇尝试'}</button>
                 <button type="button" className="ws-link" disabled={pending === 'insights/growth'}
                   onClick={() => void mutateGrowth('reference.set', { draftId: article.id, lessonId: ref.id, state: 'removed' })}>移除</button>
                 <button type="button" className="ws-link" disabled={pending === 'insights/growth'}
                   onClick={() => void mutateGrowth('reference.set', { draftId: article.id, lessonId: ref.id, state: 'hidden' })}>本篇隐藏</button>
               </div>
+              {promotingId === ref.id ? (
+                <form className="ws-ctx-promote-form" onSubmit={e => void submitPromote(e, ref)}>
+                  <textarea
+                    rows={2}
+                    maxLength={300}
+                    required
+                    disabled={Boolean(pending)}
+                    value={promoteAction}
+                    placeholder="写一句本篇要试的具体改法"
+                    onChange={e => setPromoteAction(e.target.value)}
+                  />
+                  <select
+                    aria-label="主要观察指标"
+                    disabled={Boolean(pending)}
+                    value={promoteMetric}
+                    onChange={e => setPromoteMetric(e.target.value)}
+                  >
+                    <option value="">主要观察指标（可选）</option>
+                    {PRIMARY_METRICS.map(id => <option key={id} value={id}>{PRIMARY_METRIC_LABELS[id]}</option>)}
+                  </select>
+                  {existingPrimaryAttempt ? (
+                    <fieldset className="ws-ins-primary-choice">
+                      <legend className="ws-muted ws-small">本篇已有重点尝试「{existingPrimaryAttempt.action.slice(0, 24)}{existingPrimaryAttempt.action.length > 24 ? '…' : ''}」</legend>
+                      <label><input type="radio" name={`ctx-pri-${ref.id}`} checked={!promotePrimary} onChange={() => setPromotePrimary(false)} /> 保留原计划为主，本条并存</label>
+                      <label><input type="radio" name={`ctx-pri-${ref.id}`} checked={promotePrimary} onChange={() => setPromotePrimary(true)} /> 改为本次重点（原计划保留）</label>
+                    </fieldset>
+                  ) : null}
+                  <div className="ws-ctx-actions">
+                    <button type="submit" className="ws-link" disabled={Boolean(pending) || !promoteAction.trim()}>确认设为尝试</button>
+                    <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => { setPromotingId(null); promoteReqIdRef.current = null }}>取消</button>
+                  </div>
+                </form>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -172,13 +250,15 @@ export function InsightsContextCard({ article }) {
 }
 
 // 「这篇要试」一条：正文最多 3 行，超出时才出现展开/收起；支持明确确认采用/实际有变/本次没试/撤销。
-function AttemptItem({ item, meta, draftId, busy, from, onSeed, onJump }) {
+function AttemptItem({ item, meta, multiple, draftId, busy, from, onSeed, onJump }) {
   const [open, setOpen] = React.useState(false)
   const [overflowing, setOverflowing] = React.useState(false)
   const [editingActual, setEditingActual] = React.useState(false)
   const [actualText, setActualText] = React.useState(meta?.actual ?? '')
   const ref = React.useRef(null)
-  React.useEffect(() => { setActualText(meta?.actual ?? '') }, [meta?.actual, item.id])
+  React.useEffect(() => {
+    if (!editingActual) setActualText(meta?.actual ?? '')
+  }, [meta?.actual, item.id, editingActual])
   React.useLayoutEffect(() => {
     const el = ref.current
     if (!el) return undefined
@@ -201,7 +281,10 @@ function AttemptItem({ item, meta, draftId, busy, from, onSeed, onJump }) {
     if (ok) setEditingActual(false)
   }
   return <li>
-    <p ref={ref} className={`ws-ctx-action${open ? '' : ' ws-pp-clamp'}`}>{item.action}</p>
+    <p ref={ref} className={`ws-ctx-action${open ? '' : ' ws-pp-clamp'}`}>
+      {multiple && meta?.isPrimary ? <span className="ws-ctx-primary-badge">本篇重点</span> : null}
+      {item.action}
+    </p>
     {from}
     {adoption === 'used' ? (
       <p className="ws-ctx-adopted" role="status">
@@ -228,12 +311,15 @@ function AttemptItem({ item, meta, draftId, busy, from, onSeed, onJump }) {
       <button type="button" className="ws-link" onClick={onSeed}>改稿时带上</button>
       {adoption !== 'used' ? <>
         <button type="button" className="ws-link" disabled={busy} onClick={() => void submitUse('used', '')}>我已采用</button>
-        <button type="button" className="ws-link" disabled={busy} onClick={() => setEditingActual(v => !v)}>实际有变</button>
+        <button type="button" className="ws-link" disabled={busy} onClick={() => { if (!editingActual) setActualText(meta?.actual ?? ''); setEditingActual(v => !v) }}>实际有变</button>
         <button type="button" className="ws-link" disabled={busy} onClick={() => void submitUse('skipped', '')}>本次没试</button>
       </> : <>
-        <button type="button" className="ws-link" disabled={busy} onClick={() => setEditingActual(v => !v)}>改实际做法</button>
+        <button type="button" className="ws-link" disabled={busy} onClick={() => { if (!editingActual) setActualText(meta?.actual ?? ''); setEditingActual(v => !v) }}>改实际做法</button>
         <button type="button" className="ws-link" disabled={busy} onClick={() => void submitUse('pending', '')}>撤销</button>
       </>}
+      {multiple && !meta?.isPrimary ? (
+        <button type="button" className="ws-link" disabled={busy} onClick={() => void mutateGrowth('attempt.setPrimary', { draftId, attemptId: item.id })}>设为重点</button>
+      ) : null}
       {item.sourceKey && <button type="button" className="ws-link" onClick={onJump}>看原稿复盘</button>}
     </div>
   </li>

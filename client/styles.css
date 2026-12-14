@@ -25727,13 +25727,50 @@ body[data-ds-dark-theme] dialog.ws-dialog.ws-dp-dialog {
   color: var(--ink);
   font-size: 12px;
 }
+.ws-ins-adoption-wrap {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair, var(--line));
+}
 .ws-ins-adoption-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px 12px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--hair, var(--line));
 }
+.ws-ctx-primary-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft, rgba(16, 132, 92, 0.12));
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 500;
+  vertical-align: 1px;
+}
+.ws-ctx-promote-form {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.ws-ctx-promote-form textarea,
+.ws-ctx-promote-form select,
+.ws-new-attempt-edit textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card, var(--bg));
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+.ws-new-attempt-edit { margin-top: 10px; }

@@ -14,7 +14,7 @@ import { COVER_STYLES, CUSTOM_COVER_STYLE_LIMITS, resolveCoverStyleName } from '
 import React from 'react'
 import { cardMarkdown, emphasisFormats, formatSelection, insertFormats } from './editor-format.js'
 import { ColophonSlipModal } from './colophon-slip.jsx'
-import { act, checkCloudBannerOnStartup, confirmAction, copyDetectionText, copyMarkdown, copyText, countCurrentParagraphDrafts, deleteArticle, deleteCustomCoverStyle, dismissCloudBanner, dispatchAntigravityCollab, getState, loadCoverStyles, loadLayout, loadRevisions, loadSettings, loadVersion, openColophonSlip, openCustomCoverStyleWizard, openStyleWizard, previewMarkdownReimport, refresh, reimportMarkdown, rememberArticleView, rememberLayoutPreview, replaceArticleText, retryAssetCleanup, runCloudBannerAction, setQuickCaptureOpen, setState, startCollabWatch, stopCollabWatch, toast, uploadImage, uploadReport, useAllTimeReads, useStudio } from './state.js'
+import { act, checkCloudBannerOnStartup, confirmAction, copyDetectionText, copyMarkdown, copyText, countCurrentParagraphDrafts, deleteArticle, deleteCustomCoverStyle, dismissCloudBanner, dispatchAntigravityCollab, getState, loadCoverStyles, loadInsights, loadLayout, loadRevisions, loadSettings, loadVersion, openColophonSlip, openCustomCoverStyleWizard, openStyleWizard, previewMarkdownReimport, refresh, reimportMarkdown, rememberArticleView, rememberLayoutPreview, replaceArticleText, retryAssetCleanup, runCloudBannerAction, setQuickCaptureOpen, setState, startCollabWatch, stopCollabWatch, toast, uploadImage, uploadReport, useAllTimeReads, useStudio } from './state.js'
 import { describeCloudBanner } from './cloud-sync-model.js'
 import { DshModelDialog } from './model-dialog.jsx'
 import { SettingsDialog } from './settings-dialog.jsx'
@@ -4048,9 +4048,11 @@ export function NewDialog() {
   const [tab, setTab] = React.useState(savedDraft?.tab ?? 'paste')
   const [topic, setTopic] = React.useState(savedDraft?.topic ?? '')
   const [reviewTopic, setReviewTopic] = React.useState(savedDraft?.reviewTopic ?? '')
+  const [attemptId, setAttemptId] = React.useState(savedDraft?.attemptId ?? '')
   const [attemptNote, setAttemptNote] = React.useState(savedDraft?.attemptNote ?? '')
   const [material, setMaterial] = React.useState(savedDraft?.material ?? '')
   const [markdown, setMarkdown] = React.useState(savedDraft?.markdown ?? '')
+  React.useEffect(() => { if (!getState().insights) void loadInsights() }, [])
   const unlinkedAttempts = React.useMemo(
     () => (insights?.experiments ?? []).filter(e => e && !e.draftId && !e.result && e.adoption !== 'skipped' && e.action),
     [insights],
@@ -4075,7 +4077,7 @@ export function NewDialog() {
   }, [close])
 
   const openStyleFromNew = () => {
-    setState({ newDialogDraft: { tab, topic, material, markdown } })
+    setState({ newDialogDraft: { tab, topic, reviewTopic, attemptId, attemptNote, material, markdown } })
     openStyleWizard(1, { returnTo: 'new' })
   }
   const canSubmit = !locked && (tab === 'paste' ? Boolean(markdown.trim()) : Boolean(topic.trim()))
@@ -4084,6 +4086,8 @@ export function NewDialog() {
   const submit = async event => {
     event.preventDefault()
     if (busy || readingRef.current) return
+    const selectedAttempt = attemptId ? unlinkedAttempts.find(e => e.id === attemptId) : null
+    const resolvedAttemptNote = attemptNote.trim() || selectedAttempt?.action || ''
     if (useAntigravityWrite) {
       setBusy(true)
       const res = await dispatchAntigravityCollab({
@@ -4092,12 +4096,17 @@ export function NewDialog() {
         params: {
           title: topic.trim(),
           brief: material.trim(),
-          ...(attemptNote.trim() ? { attemptNote: attemptNote.trim() } : {}),
+          ...(reviewTopic.trim() ? { reviewTopic: reviewTopic.trim() } : {}),
+          ...(attemptId ? { attemptId } : {}),
+          ...(resolvedAttemptNote ? { attemptNote: resolvedAttemptNote } : {}),
         },
         summary: '使用你的 Antigravity 订阅模型按当前写作风格起草完整 Markdown，并自动写入工作台。',
       })
       setBusy(false)
-      if (res?.ok) setState({ dialog: null, newDialogDraft: null })
+      if (res?.ok) {
+        if (attemptId || reviewTopic.trim()) void loadInsights()
+        setState({ dialog: null, newDialogDraft: null })
+      }
       return
     }
     setBusy(true)
@@ -4109,11 +4118,15 @@ export function NewDialog() {
           topic,
           material,
           ...(reviewTopic.trim() ? { reviewTopic: reviewTopic.trim() } : {}),
-          ...(attemptNote.trim() ? { attemptNote: attemptNote.trim() } : {}),
+          ...(attemptId ? { attemptId } : {}),
+          ...(resolvedAttemptNote ? { attemptNote: resolvedAttemptNote } : {}),
         }),
     })
     setBusy(false)
-    if (ok) setState({ dialog: null, newDialogDraft: null, module: 'paper', paperHome: false, view: 'paper', editing: null })
+    if (ok) {
+      if (attemptId || reviewTopic.trim()) void loadInsights()
+      setState({ dialog: null, newDialogDraft: null, module: 'paper', paperHome: false, view: 'paper', editing: null })
+    }
   }
 
   return (
@@ -4198,13 +4211,38 @@ export function NewDialog() {
                     {unlinkedAttempts.length ? (
                       <label className="ws-ccw-field">
                         <span className="ws-ccw-field-head"><span>带上待试改法（可选，默认不带入）</span></span>
-                        <select disabled={locked} value={attemptNote} onChange={e => setAttemptNote(e.target.value)}>
+                        <select
+                          disabled={locked}
+                          value={attemptId}
+                          onChange={e => {
+                            const nextId = e.target.value
+                            setAttemptId(nextId)
+                            const picked = unlinkedAttempts.find(item => item.id === nextId)
+                            setAttemptNote(picked ? picked.action : '')
+                          }}
+                        >
                           <option value="">本次不带入</option>
-                          {unlinkedAttempts.map(e => <option key={e.id} value={e.action}>{e.action}</option>)}
+                          {unlinkedAttempts.map(e => <option key={e.id} value={e.id}>{e.action}</option>)}
                         </select>
                       </label>
                     ) : null}
                   </div>
+                  {attemptId ? (
+                    <label className="ws-ccw-field ws-new-attempt-edit">
+                      <span className="ws-ccw-field-head">
+                        <span>带入本篇的改法（提交前可微调，建稿后自动关联为本篇重点尝试）</span>
+                        <small className="ws-ccw-count">{attemptNote.trim().length} / 300</small>
+                      </span>
+                      <textarea
+                        rows={2}
+                        maxLength={300}
+                        disabled={locked}
+                        value={attemptNote}
+                        placeholder="可按本篇选题微调这句改法"
+                        onChange={e => setAttemptNote(e.target.value)}
+                      />
+                    </label>
+                  ) : null}
                 </section>
 
                 <section className="ws-ccw-group">

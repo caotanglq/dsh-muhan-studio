@@ -155,6 +155,34 @@ function bannerView(article) {
   }
 }
 
+async function syncDetailDraftTopics(store, state, targetDetailKeys = null) {
+  const articles = (await store.read()).articles
+  const view = buildInsights(state, articles)
+  const draftBackfills = new Map()
+  for (const d of view.details) {
+    if (targetDetailKeys && !targetDetailKeys.has(d.key)) continue
+    if (!d.draftId) continue
+    const draft = articles.find(a => a.id === d.draftId)
+    const raw = (state.details ?? []).find(item => item.key === d.key)
+    if (!draft || !raw) continue
+    const detailTopic = normalizeReviewTopic(raw.topic)
+    const draftTopic = normalizeReviewTopic(draft.reviewTopic)
+    if (!detailTopic && draftTopic) raw.topic = draftTopic
+    else if (detailTopic && !draftTopic) draftBackfills.set(draft.id, detailTopic)
+  }
+  return draftBackfills
+}
+
+async function applyDraftTopicBackfills(store, backfills) {
+  if (!backfills?.size) return
+  await store.update(state => {
+    for (const [draftId, topic] of backfills.entries()) {
+      const draft = state.articles.find(a => a.id === draftId)
+      if (draft && !String(draft.reviewTopic ?? '').trim()) draft.reviewTopic = topic
+    }
+  })
+}
+
 async function insightsView(deps, range = 'all') {
   await ensureMigratedLessons(deps)
   const [insights, state] = await Promise.all([deps.insightsStore.read(), deps.store.read()])
@@ -2013,16 +2041,22 @@ export async function route(deps, req, res) {
   if (path === 'insights/import') {
     const fileName = String(url.searchParams.get('name') ?? '导出.xls').slice(0, 200)
     const parsed = importData(await readBuffer(req, MAX_IMPORT), fileName)
-    await deps.insightsStore.update(state => {
+    let topicBackfills = null
+    await deps.insightsStore.update(async state => {
       if (parsed.kind !== 'detail') {
         state[parsed.kind] = parsed
+        if (parsed.kind === 'tendency' && (state.details ?? []).length) {
+          topicBackfills = await syncDetailDraftTopics(store, state)
+        }
         return
       }
       const existing = (state.details ?? []).find(detail => detail.key === parsed.key)
       if (existing?.articleKey !== undefined) parsed.articleKey = existing.articleKey
       if (existing?.topic) parsed.topic = existing.topic
       state.details = [...(state.details ?? []).filter(detail => detail.key !== parsed.key), parsed]
+      topicBackfills = await syncDetailDraftTopics(store, state, new Set([parsed.key]))
     })
+    await applyDraftTopicBackfills(store, topicBackfills)
     return json(res, 200, await insightsView(deps, url.searchParams.get('range')))
   }
 
@@ -2259,11 +2293,23 @@ export async function route(deps, req, res) {
         const existing = body.id ? items.find(item => item.id === body.id) : null
         if (body.id && !existing) throw Object.assign(new Error('找不到这条尝试'), { status: 404 })
         const sourceArticleKey = existing ? existing.sourceArticleKey : body.sourceArticleKey
-        const article = sourceArticleKey && state.tendency?.articles.find(a => a.key === sourceArticleKey)
-        const sourceKey = existing ? existing.sourceKey : sourceArticleKey ? null : body.sourceKey
+        let lessonId = existing?.lessonId
+        if (!existing && body.lessonId) {
+          const lid = typeof body.lessonId === 'string' ? body.lessonId.trim() : ''
+          if (!state.lessons || !Object.hasOwn(state.lessons, lid)) {
+            throw Object.assign(new Error('找不到对应的收藏经验'), { status: 404 })
+          }
+          lessonId = lid
+        }
+        const linkedLesson = lessonId && state.lessons?.[lessonId] ? state.lessons[lessonId] : null
+        const resolvedArticleKey = sourceArticleKey || linkedLesson?.key || null
+        const article = resolvedArticleKey && state.tendency?.articles.find(a => a.key === resolvedArticleKey)
+        const sourceKey = existing ? existing.sourceKey : resolvedArticleKey ? null : body.sourceKey
         const source = (state.details ?? []).find(detail => detail.key === sourceKey)
         const action = typeof body.action === 'string' ? body.action.trim() : ''
-        if ((!source && !article && !existing?.sourceArticleKey) || !action || action.length > 300) throw Object.assign(new Error('请选择来源文章，并填写 300 字以内的改法'), { status: 400 })
+        if ((!source && !article && !existing?.sourceArticleKey && !linkedLesson) || !action || action.length > 300) {
+          throw Object.assign(new Error('请选择来源文章，并填写 300 字以内的改法'), { status: 400 })
+        }
         const draftId = body.draftId || null
         if (draftId && !(await store.read()).articles.some(draft => draft.id === draftId)) {
           throw Object.assign(new Error('找不到关联稿件'), { status: 404 })
@@ -2279,14 +2325,6 @@ export async function route(deps, req, res) {
           if (cleanPart && !REVIEW_PARTS.includes(cleanPart)) throw Object.assign(new Error('无效的写作环节'), { status: 400 })
           part = cleanPart
         }
-        let lessonId = existing?.lessonId
-        if (!existing && body.lessonId) {
-          const lid = typeof body.lessonId === 'string' ? body.lessonId.trim() : ''
-          if (!state.lessons || !Object.hasOwn(state.lessons, lid)) {
-            throw Object.assign(new Error('找不到对应的收藏经验'), { status: 404 })
-          }
-          lessonId = lid
-        }
         const requestId = !existing && typeof body.requestId === 'string' && body.requestId.trim() ? body.requestId.trim().slice(0, 80) : null
         if (!existing && requestId) {
           const dup = items.find(row => row.requestId === requestId)
@@ -2294,7 +2332,7 @@ export async function route(deps, req, res) {
             const same = dup.action === action
               && (dup.draftId ?? null) === draftId
               && (dup.sourceKey ?? null) === (sourceKey ?? null)
-              && (dup.sourceArticleKey ?? null) === (sourceArticleKey ?? null)
+              && (dup.sourceArticleKey ?? null) === (resolvedArticleKey ?? null)
               && (dup.primaryMetric ?? null) === (primaryMetric ?? null)
               && (dup.part ?? '') === part
               && (dup.lessonId ?? null) === (lessonId ?? null)
@@ -2333,7 +2371,7 @@ export async function route(deps, req, res) {
           ...(lessonId ? { lessonId } : {}),
           ...(requestId ? { requestId } : {}),
           ...(body.previousExperimentId && !existing ? { previousExperimentId: String(body.previousExperimentId) } : {}),
-          ...(sourceArticleKey ? { sourceArticleKey, sourceTitle: article?.title ?? existing?.sourceTitle } : {}),
+          ...(resolvedArticleKey ? { sourceArticleKey: resolvedArticleKey, sourceTitle: article?.title ?? linkedLesson?.title ?? existing?.sourceTitle } : {}),
         }
         if (!part) delete item.part
         state.experiments = existing ? items.map(row => row.id === item.id ? item : row) : [item, ...items]
@@ -2370,15 +2408,19 @@ export async function route(deps, req, res) {
       }
       return json(res, 200, await insightsView(deps, body.range))
     }
-    case 'insights/detail-match':
-      await deps.insightsStore.update(state => {
+    case 'insights/detail-match': {
+      let topicBackfills = null
+      await deps.insightsStore.update(async state => {
         const detail = (state.details ?? []).find(item => item.key === body.key)
         if (!detail) throw Object.assign(new Error('没有这份单篇明细'), { status: 404 })
         if (body.articleKey === 'auto') delete detail.articleKey
         else if (body.articleKey == null || state.tendency?.articles.some(row => row.key === body.articleKey)) detail.articleKey = body.articleKey
         else throw Object.assign(new Error('没有这篇数据趋势文章'), { status: 404 })
+        topicBackfills = await syncDetailDraftTopics(store, state, new Set([detail.key]))
       })
+      await applyDraftTopicBackfills(store, topicBackfills)
       return json(res, 200, await insightsView(deps, body.range))
+    }
     case 'articles/reimport/preview': {
       const article = mustFind(await store.read(), body.id)
       assertCanReimport(deps, article)
@@ -2475,6 +2517,7 @@ export async function route(deps, req, res) {
       const markdown = hasBody ? cleanImportedMarkdown(body.markdown) : body.markdown
       const reviewTopic = normalizeReviewTopic(body.reviewTopic)
       const attemptNote = String(body.attemptNote ?? '').trim().slice(0, 400)
+      const attemptId = typeof body.attemptId === 'string' && body.attemptId.trim() ? body.attemptId.trim() : ''
       const article = createArticle({ topic: body.topic, reviewTopic, material: body.material, markdown })
       const urls = hasBody ? feishuImageUrls(article.blocks) : []
       if (urls.length) article.imageImport = { error: '图片转存中断，可以重试。', remaining: urls.length }
@@ -2490,6 +2533,17 @@ export async function route(deps, req, res) {
           state.currentId = article.id
         }
       })
+      if (attemptId && deps.insightsStore) {
+        await deps.insightsStore.update(ins => {
+          const exp = (ins.experiments ?? []).find(e => e.id === attemptId && !e.draftId && !e.result)
+          if (!exp) return
+          exp.draftId = article.id
+          if (attemptNote && attemptNote.length <= 300) exp.action = attemptNote
+          exp.revision = (exp.revision ?? 0) + 1
+          const primaries = ins.primaryAttemptByDraft ??= {}
+          primaries[article.id] = exp.id
+        })
+      }
       startImageImport(deps, article, urls)
       if (!hasBody) pipeline.draft(article.id, { attemptNote })
       else if (!article.titles.length && body.titles !== false) pipeline.titles(article.id, { attemptNote })

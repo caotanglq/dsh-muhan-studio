@@ -503,7 +503,10 @@ function accept(data) {
     ...(nextSvgCardCandidate ? { svgCardCandidate: nextSvgCardCandidate } : {}),
     ...(collabCompletedLabel ? { collabWatch: null } : {}),
   })
-  if (collabCompletedLabel) toast(`已同步 Antigravity 完成的「${collabCompletedLabel}」`)
+  if (collabCompletedLabel) {
+    toast(`已同步 Antigravity 完成的「${collabCompletedLabel}」`)
+    if (watch?.task === 'draft') void loadInsights()
+  }
   if (prevCurrent && current && prevCurrent.id === current.id && prevCurrent.xhsJob && !current.xhsJob) {
     if (current.xhsError) resetXhsErrorDismissal(current.id)
     if (current.xhsError) toast(current.xhsError, true)
@@ -1455,6 +1458,7 @@ async function insightsMutate(path, body) {
     return true
   } catch (err) {
     toast(err.message, true)
+    if (err?.status === 409) void loadInsights()
     return false
   } finally {
     setState({ pending: null })

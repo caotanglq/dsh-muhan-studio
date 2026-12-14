@@ -821,16 +821,27 @@ export async function getCollabPrompt({ store, prepStore = null, root, skillsDir
     }
     const brief = String(params.brief ?? params.material ?? existing?.material ?? '').trim()
     const titleHint = String(params.title ?? existing?.topic ?? existing?.title ?? '').trim()
+    const reviewTopic = String(params.reviewTopic ?? '').trim().slice(0, 40)
+    const attemptId = String(params.attemptId ?? '').trim()
     const attemptNote = String(params.attemptNote ?? '').trim().slice(0, 400)
+    if (!existing && (reviewTopic || attemptId || attemptNote)) {
+      rememberPromptSnapshot(store, 'draft:new', { reviewTopic, attemptId, attemptNote })
+    }
     const system = `${await loadSkill('writer', resolvedSkillsDir)}\n\n${DRAFT_RULES}`
     const user = [
       titleHint ? `# 参考标题 / 主题\n${titleHint}` : '',
       attemptNote ? `# 本次写作要试的改法（作者主动勾选）\n${attemptNote}` : '',
       brief ? `# 素材与写作要求\n${brief}` : '# 写作要求\n请先结合当前对话中的上下文素材撰写公众号文章。',
     ].filter(Boolean).join('\n\n')
+    const applyParams = {
+      ...(reviewTopic ? { reviewTopic } : {}),
+      ...(attemptId ? { attemptId } : {}),
+      ...(attemptNote ? { attemptNote } : {}),
+    }
+    const applyParamsClause = Object.keys(applyParams).length ? `, params: ${JSON.stringify(applyParams)}` : ''
     const applyHint = existing
       ? `生成完整 Markdown 后，调用 studio_apply_result({ task: "draft", articleId: ${JSON.stringify(existing.id)}, result: { markdown } }) 直接写入已关联的稿件。`
-      : '生成完整 Markdown 后，调用 studio_apply_result({ task: "draft", result: { markdown } }) 创建新稿件。'
+      : `生成完整 Markdown 后，调用 studio_apply_result({ task: "draft"${applyParamsClause}, result: { markdown } }) 创建新稿件。`
     return {
       task,
       ...(existing ? { articleId: existing.id, articleTitle: existing.title || existing.topic || '未命名' } : {}),
@@ -1613,10 +1624,21 @@ export async function applyCollabResult({ store, prepStore = null, root, invokeH
         }
       }
     }
+    const pendingDraftMeta = getPromptSnapshot(store, 'draft:new')
+    const reviewTopic = String(params.reviewTopic ?? pendingDraftMeta?.reviewTopic ?? '').trim().slice(0, 40)
+    const attemptId = String(params.attemptId ?? pendingDraftMeta?.attemptId ?? '').trim()
+    const attemptNote = String(params.attemptNote ?? pendingDraftMeta?.attemptNote ?? '').trim().slice(0, 400)
+    clearPromptSnapshot(store, 'draft:new')
     const res = await invokeHandler(getHandler(), {
       method: 'POST',
       path: 'articles/new',
-      body: { markdown, titles: false },
+      body: {
+        markdown,
+        titles: false,
+        ...(reviewTopic ? { reviewTopic } : {}),
+        ...(attemptId ? { attemptId } : {}),
+        ...(attemptNote ? { attemptNote } : {}),
+      },
     })
     if (!res.ok) throw fail(res.body?.error || `创建稿件失败（${res.status}）`, res.status)
     const cur = res.body?.current

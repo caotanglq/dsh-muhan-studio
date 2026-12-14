@@ -162,11 +162,24 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
   const [action, setAction] = React.useState(experiment ? experiment.action ?? '' : initialAction ?? '')
   const [draftId, setDraftId] = React.useState(experiment?.draftId ?? '')
   const [primaryMetric, setPrimaryMetric] = React.useState(experiment ? (experiment.primaryMetric ?? '') : (initialMetric ?? ''))
-  const [setPrimary, setSetPrimary] = React.useState(true)
+  const existingPrimaryId = draftId ? primaryAttemptByDraft[draftId] : null
+  const existingPrimary = existingPrimaryId && existingPrimaryId !== experiment?.id
+    ? experiments.find(item => item.id === existingPrimaryId)
+    : null
+  const sameDraftExistingPrimary = Boolean(experiment && draftId && draftId === (experiment.draftId ?? '') && existingPrimary)
+  const [setPrimary, setSetPrimary] = React.useState(!sameDraftExistingPrimary)
   const [saved, setSaved] = React.useState(false)
+  const [editingActual, setEditingActual] = React.useState(false)
+  const [actualText, setActualText] = React.useState(experiment?.actual ?? '')
   const requestIdRef = React.useRef(!experiment ? `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}` : null)
   const cardRef = React.useRef(null)
   const actionRef = React.useRef(null)
+  React.useEffect(() => {
+    setSetPrimary(!sameDraftExistingPrimary)
+  }, [experiment?.id, experiment?.draftId, draftId, existingPrimaryId, sameDraftExistingPrimary])
+  React.useEffect(() => {
+    if (!editingActual) setActualText(experiment?.actual ?? '')
+  }, [experiment?.id, experiment?.actual, editingActual])
   React.useEffect(() => {
     if (experiment && !reveal) return
     const frame = requestAnimationFrame(() => {
@@ -177,14 +190,12 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
     return () => cancelAnimationFrame(frame)
   }, [experiment?.id, reveal])
   const { savedDraft, sourceWindow, next, status } = experimentProgress({ experiment, draftId, source, details, drafts })
-  const existingPrimaryId = draftId ? primaryAttemptByDraft[draftId] : null
-  const existingPrimary = existingPrimaryId && existingPrimaryId !== experiment?.id
-    ? experiments.find(item => item.id === existingPrimaryId)
-    : null
   const clean = action.trim()
+  const primaryChanged = Boolean(sameDraftExistingPrimary && setPrimary)
   const dirty = clean !== experiment?.action
     || draftId !== (experiment?.draftId ?? '')
     || (primaryMetric || null) !== (experiment?.primaryMetric ?? null)
+    || primaryChanged
   const save = async result => {
     if (await saveInsightExperiment({
       id: experiment?.id,
@@ -200,6 +211,16 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
       setSaved(true)
       onSaved?.()
     }
+  }
+  const submitAdoption = async (nextAdoption, nextActual = '') => {
+    const ok = await mutateGrowth('attempt.use', {
+      id: experiment.id,
+      draftId: experiment.draftId,
+      adoption: nextAdoption,
+      actual: nextActual,
+      expectedRevision: experiment.revision ?? 0,
+    })
+    if (ok) setEditingActual(false)
   }
   const ratio = value => value == null ? '—' : `${(value * 100).toFixed(2)}%`
   const signed = value => `${value > 0 ? '+' : value < 0 ? '−' : ''}${fmt(Math.abs(value))}`
@@ -225,25 +246,56 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
           <label><input type="radio" name={`pri-${experiment?.id ?? 'new'}`} checked={setPrimary} onChange={() => setSetPrimary(true)} /> 改为本次重点（原计划保留）</label>
         </fieldset>
       ) : null}
-      <button className="ws-review-btn" type="submit" disabled={Boolean(pending) || !clean || !dirty || Boolean(draftId && !savedDraft)}>{experiment ? '保存修改' : '保存这条尝试'}</button>
+      <div className="ws-review-diag-actions">
+        <button className="ws-review-btn" type="submit" disabled={Boolean(pending) || !clean || !dirty || Boolean(draftId && !savedDraft)}>{experiment ? '保存修改' : '保存这条尝试'}</button>
+        {sameDraftExistingPrimary ? (
+          <button
+            type="button"
+            className="ws-link"
+            disabled={Boolean(pending)}
+            onClick={() => void mutateGrowth('attempt.setPrimary', { draftId: experiment.draftId, attemptId: experiment.id })}
+          >
+            直接设为本篇重点
+          </button>
+        ) : null}
+      </div>
     </form>
     {saved && !dirty ? <p className="ws-muted ws-small" role="status">已保存到复盘首页的「写作尝试」。</p> : null}
     {experiment && experiment.draftId && !experiment.result && !dirty ? (
-      <div className="ws-ins-adoption-row">
-        <span className="ws-muted ws-small">
-          采用状态：{experiment.adoption === 'used' ? `已采用${experiment.actual ? `（${experiment.actual}）` : ''}` : experiment.adoption === 'skipped' ? '本次没试' : '尚未确认'}
-        </span>
-        <div className="ws-review-diag-actions">
-          {experiment.adoption !== 'used' ? (
-            <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void mutateGrowth('attempt.use', { id: experiment.id, draftId: experiment.draftId, adoption: 'used', actual: experiment.actual ?? '', expectedRevision: experiment.revision ?? 0 })}>我已采用</button>
-          ) : null}
-          {experiment.adoption !== 'skipped' ? (
-            <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void mutateGrowth('attempt.use', { id: experiment.id, draftId: experiment.draftId, adoption: 'skipped', actual: '', expectedRevision: experiment.revision ?? 0 })}>本次没试</button>
-          ) : null}
-          {experiment.adoption === 'used' || experiment.adoption === 'skipped' ? (
-            <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void mutateGrowth('attempt.use', { id: experiment.id, draftId: experiment.draftId, adoption: 'pending', actual: '', expectedRevision: experiment.revision ?? 0 })}>撤销</button>
-          ) : null}
+      <div className="ws-ins-adoption-wrap">
+        <div className="ws-ins-adoption-row">
+          <span className="ws-muted ws-small">
+            采用状态：{experiment.adoption === 'used' ? `已采用${experiment.actual ? `（${experiment.actual}）` : ''}` : experiment.adoption === 'skipped' ? '本次没试' : '尚未确认'}
+          </span>
+          <div className="ws-review-diag-actions">
+            {experiment.adoption !== 'used' ? <>
+              <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void submitAdoption('used', experiment.actual ?? '')}>我已采用</button>
+              <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => { if (!editingActual) setActualText(experiment.actual ?? ''); setEditingActual(v => !v) }}>实际有变</button>
+            </> : (
+              <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => { if (!editingActual) setActualText(experiment.actual ?? ''); setEditingActual(v => !v) }}>改实际做法</button>
+            )}
+            {experiment.adoption !== 'skipped' ? (
+              <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void submitAdoption('skipped', '')}>本次没试</button>
+            ) : null}
+            {experiment.adoption === 'used' || experiment.adoption === 'skipped' ? (
+              <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void submitAdoption('pending', '')}>撤销</button>
+            ) : null}
+          </div>
         </div>
+        {editingActual ? (
+          <form className="ws-ctx-actual-form" onSubmit={e => { e.preventDefault(); void submitAdoption('used', actualText) }}>
+            <input
+              type="text"
+              maxLength={300}
+              value={actualText}
+              disabled={Boolean(pending)}
+              placeholder="写一句本篇实际怎么改的（可选）"
+              onChange={e => setActualText(e.target.value)}
+            />
+            <button type="submit" className="ws-link" disabled={Boolean(pending)}>确认采用</button>
+            <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => setEditingActual(false)}>取消</button>
+          </form>
+        ) : null}
       </div>
     ) : null}
     {experiment && !dirty ? <>
@@ -264,7 +316,7 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
   </div>
 }
 
-function Scorecard({ detail, details, drafts, experiments, pending, initialPeer, initialExperiment }) {
+function Scorecard({ detail, details, drafts, experiments, primaryAttemptByDraft = {}, pending, initialPeer, initialExperiment }) {
   const [days, setDays] = React.useState(7)
   const [topic, setTopic] = React.useState(detail.topic ?? '')
   const [peerKey, setPeerKey] = React.useState(initialPeer ?? '')
@@ -313,13 +365,13 @@ function Scorecard({ detail, details, drafts, experiments, pending, initialPeer,
     <button type="button" className="ws-review-btn ws-ins-record-experiment" aria-expanded={recording} onClick={() => setRecording(!recording)}>
       {recording ? '收起记录表单' : '记录下次尝试'}
     </button>
-    {recording ? <ExperimentCard source={detail} details={details} drafts={drafts} pending={pending} onSaved={() => {
+    {recording ? <ExperimentCard source={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} pending={pending} onSaved={() => {
       setRecording(false)
       setJustSaved(true)
     }} /> : null}
     {justSaved ? <p className="ws-muted ws-small" role="status">已记录。下次可从复盘首页「写作尝试」打开。</p> : null}
     {savedExperiments.map((experiment, index) => (
-      <ExperimentCard key={experiment.id} experiment={experiment} source={detail} details={details} drafts={drafts} pending={pending}
+      <ExperimentCard key={experiment.id} experiment={experiment} source={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} pending={pending}
         reveal={justSaved ? index === 0 : initialExperiment === experiment.id} />
     ))}
   </div>
@@ -368,7 +420,7 @@ function ArticleDiagnosis({ detail }) {
   </div>
 }
 
-function DetailDialog({ detail, details, drafts, experiments, targets, pending, initialSection, initialPeer, initialExperiment, onClose }) {
+function DetailDialog({ detail, details, drafts, experiments, primaryAttemptByDraft = {}, targets, pending, initialSection, initialPeer, initialExperiment, onClose }) {
   const modal = React.useRef(null)
   const heading = React.useId()
   const [channel, setChannel] = React.useState(null)
@@ -418,7 +470,7 @@ function DetailDialog({ detail, details, drafts, experiments, targets, pending, 
     <div className="ws-ins-detail-body ws-view-enter" key={section}>
     {section === 'overview' ? metrics(detail.metrics) : null}
     {section === 'diagnosis' ? <ArticleDiagnosis detail={detail} /> : null}
-    {section === 'score' ? <Scorecard detail={detail} details={details} drafts={drafts} experiments={experiments} pending={pending} initialPeer={initialPeer} initialExperiment={initialExperiment} /> : null}
+    {section === 'score' ? <Scorecard detail={detail} details={details} drafts={drafts} experiments={experiments} primaryAttemptByDraft={primaryAttemptByDraft} pending={pending} initialPeer={initialPeer} initialExperiment={initialExperiment} /> : null}
     {section === 'trend' ? <>
       <div className="ws-ins-block-head"><h3>每日阅读与分享</h3><label>渠道 <select value={selected} onChange={event => setChannel(event.target.value)}>
         {channels.map(name => <option key={name}>{name}</option>)}</select></label></div>
@@ -623,7 +675,7 @@ export function InsightsView() {
       </div>
     </div>
 
-    {selectedDetail ? <DetailDialog key={selectedDetail.key} detail={selectedDetail} details={details} drafts={insights.drafts} experiments={experiments} targets={insights.detailTargets} pending={pending} initialSection={detailView.section} initialPeer={detailView.peer} initialExperiment={detailView.experiment} onClose={() => setDetailView(null)} /> : null}
+    {selectedDetail ? <DetailDialog key={selectedDetail.key} detail={selectedDetail} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} targets={insights.detailTargets} pending={pending} initialSection={detailView.section} initialPeer={detailView.peer} initialExperiment={detailView.experiment} onClose={() => setDetailView(null)} /> : null}
     {preview ? <RuleDialog preview={preview} pending={pending} /> : null}
   </>)
 }
