@@ -117,4 +117,29 @@ test('G18 独立评审 B · 长期指令差异与撤回', async () => {
   const midWithdrawn = removePrincipleBlock(midUpdated, 'pri_1')
   assert.ok(midWithdrawn.includes('x\n\n\ny'))
   assert.equal(extractPrinciplesSection(midWithdrawn), null)
+
+  // 参数化回归：文件末尾为 ''、'\n'、'\n\n'、'\n\n\n' 以及已有准则节后带多空行与后置 H2，写入/更新/撤回后逐字还原
+  for (const ending of ['', '\n', '\n\n', '\n\n\n']) {
+    const orig = `# 手写${ending}`
+    const s1 = upsertPrincipleBlock(orig, p1)
+    const s2 = upsertPrincipleBlock(s1, { ...p1, action: '改版做法', revision: 2 })
+    const s3 = upsertPrincipleBlock(s2, p2)
+    assert.equal(removePrincipleBlock(removePrincipleBlock(s3, 'pri_1'), 'pri_2'), orig, `ending=${JSON.stringify(ending)} (remove p1 then p2)`)
+    assert.equal(removePrincipleBlock(removePrincipleBlock(s3, 'pri_2'), 'pri_1'), orig, `ending=${JSON.stringify(ending)} (remove p2 then p1)`)
+  }
+  assert.equal(removePrincipleBlock(upsertPrincipleBlock('', p1), 'pri_1'), '')
+
+  const existingSectionWithMultiBlank = '# 头部\n\n## 个人写作准则\n\n手写内容\n\n\n\n## 后置\n\n- 尾注\n'
+  const app1 = upsertPrincipleBlock(existingSectionWithMultiBlank, p1)
+  assert.ok(app1.includes('<!-- ws-principle:end:pri_1 -->\n\n\n\n## 后置\n'))
+  const app2 = upsertPrincipleBlock(app1, p2)
+  assert.ok(app2.includes('<!-- ws-principle:end:pri_2 -->\n\n\n\n## 后置\n'))
+  assert.equal(removePrincipleBlock(removePrincipleBlock(app2, 'pri_1'), 'pri_2'), existingSectionWithMultiBlank)
+  assert.equal(removePrincipleBlock(removePrincipleBlock(app2, 'pri_2'), 'pri_1'), existingSectionWithMultiBlank)
+
+  for (const ending of ['', '\n', '\n\n']) {
+    const existingEof = `## 个人写作准则\n\n手写保留${ending}`
+    const a1 = upsertPrincipleBlock(existingEof, p1)
+    assert.equal(removePrincipleBlock(a1, 'pri_1'), existingEof, `existingEof ending=${JSON.stringify(ending)}`)
+  }
 })

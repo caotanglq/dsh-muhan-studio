@@ -79,54 +79,59 @@ export function renderPrincipleBlock(principle) {
   return lines.join('\n')
 }
 
-function findPrinciplesSectionRange(lines) {
-  const start = lines.findIndex(line => /^## 个人写作准则\s*$/.test(line))
-  if (start === -1) return null
-  let end = lines.length
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^## /.test(lines[i])) { end = i; break }
+function findPrinciplesSectionCharRange(normalized) {
+  const headingRe = /^## 个人写作准则[ \t]*$/m
+  const m = headingRe.exec(normalized)
+  if (!m) return null
+  const startChar = m.index
+  const afterHeadingLine = normalized.indexOf('\n', startChar)
+  if (afterHeadingLine === -1) {
+    return { startChar, endChar: normalized.length }
   }
-  return { start, end }
+  const rest = normalized.slice(afterHeadingLine + 1)
+  const nextH2 = /^## /m.exec(rest)
+  const endChar = nextH2 ? afterHeadingLine + 1 + nextH2.index : normalized.length
+  return { startChar, endChar }
 }
 
 export function extractPrinciplesSection(base) {
-  const lines = String(base ?? '').replace(/\r\n?/g, '\n').split('\n')
-  const range = findPrinciplesSectionRange(lines)
+  const normalized = String(base ?? '').replace(/\r\n?/g, '\n')
+  const range = findPrinciplesSectionCharRange(normalized)
   if (!range) return null
-  return lines.slice(range.start, range.end).join('\n').trimEnd()
+  return normalized.slice(range.startChar, range.endChar).trimEnd()
 }
 
 export function replacePrinciplesSection(base, section) {
   const normalized = String(base ?? '').replace(/\r\n?/g, '\n')
-  const lines = normalized.split('\n')
-  const range = findPrinciplesSectionRange(lines)
+  const range = findPrinciplesSectionCharRange(normalized)
 
   if (!section || !String(section).trim()) {
     if (!range) return normalized
-    const before = lines.slice(0, range.start)
-    const after = lines.slice(range.end)
-    if (after.length === 0) {
-      // 仅移除段前一个空行分隔符，保留段外原貌与末尾换行
-      if (before.length && before[before.length - 1] === '') before.pop()
-      return before.length ? `${before.join('\n')}\n` : ''
+    const prefix = normalized.slice(0, range.startChar)
+    const suffix = normalized.slice(range.endChar)
+    if (suffix === '') {
+      if (prefix === '') return ''
+      if (normalized.endsWith('\n')) {
+        return prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix
+      }
+      if (prefix.endsWith('\n\n')) return prefix.slice(0, -2)
+      return prefix.endsWith('\n') ? prefix.slice(0, -1) : prefix
     }
-    return [...before, ...after].join('\n')
+    return `${prefix}${suffix}`
   }
 
   const cleanSection = String(section).replace(/\r\n?/g, '\n').trimEnd()
   if (!range) {
     if (!normalized) return `${cleanSection}\n`
-    const sep = normalized.endsWith('\n\n') ? '' : normalized.endsWith('\n') ? '\n' : '\n\n'
-    return `${normalized}${sep}${cleanSection}\n`
+    if (normalized.endsWith('\n')) return `${normalized}\n${cleanSection}\n`
+    return `${normalized}\n\n${cleanSection}`
   }
 
-  const before = lines.slice(0, range.start)
-  const after = lines.slice(range.end)
-  const sectionLines = cleanSection.split('\n')
-  if (after.length === 0) {
-    return `${[...before, ...sectionLines].join('\n')}\n`
-  }
-  return [...before, ...sectionLines, '', ...after].join('\n')
+  const prefix = normalized.slice(0, range.startChar)
+  const existing = normalized.slice(range.startChar, range.endChar)
+  const suffix = normalized.slice(range.endChar)
+  const trailingNl = existing.match(/\n*$/)?.[0] ?? ''
+  return `${prefix}${cleanSection}${trailingNl || (suffix ? '\n\n' : '')}${suffix}`
 }
 
 export function extractPrincipleBlock(base, principleId) {
@@ -161,10 +166,13 @@ export function upsertPrincipleBlock(base, principle) {
     // 仅原位替换该准则托管段，绝不改动段外任何字符或空行
     return `${normalized.slice(0, match.index)}${block}${normalized.slice(match.index + match[0].length)}`
   }
-  const existingSection = extractPrinciplesSection(normalized)
-  if (existingSection) {
-    const updatedSection = `${existingSection.trimEnd()}\n\n${block}`
-    return replacePrinciplesSection(normalized, updatedSection)
+  const range = findPrinciplesSectionCharRange(normalized)
+  if (range) {
+    // 在已有「个人写作准则」节内最后一个非换行字符之后精确插入，原样保留节尾连续空行与后续内容
+    const sectionText = normalized.slice(range.startChar, range.endChar)
+    const trailingNlLen = (sectionText.match(/\n*$/)?.[0] ?? '').length
+    const insertAt = range.endChar - trailingNlLen
+    return `${normalized.slice(0, insertAt)}\n\n${block}${normalized.slice(insertAt)}`
   }
   const freshSection = `${PRINCIPLES_SECTION_HEAD}\n\n> 以下由作者明确确认写入的个人写作准则，按准则 ID 独立管理与撤回。\n\n${block}`
   return replacePrinciplesSection(normalized, freshSection)
