@@ -36,9 +36,9 @@ export function InsightsContextCard({ article }) {
   const existingPrimaryAttempt = primaryAttemptId ? attempts.find(item => item.id === primaryAttemptId) : null
   const topicOptions = insights?.topicOptions ?? []
   const topicDirty = topicInput.trim() !== (article.reviewTopic ?? '')
-  const seed = ({ action, quote = '' }) => setState({
+  const seed = ({ action, quote = '', principleId = null }) => setState({
     chatOpen: true,
-    chatDraftSeed: { kind: 'review-growth', draftId: article.id, action, quote, at: Date.now() },
+    chatDraftSeed: { kind: 'review-growth', draftId: article.id, action, quote, ...(principleId ? { principleId } : {}), at: Date.now() },
   })
   const jump = item => setState(todayJump({ type: 'insights-detail', key: item.sourceKey, experimentId: item.id }))
   const from = item => item.sourceTitle ? <span className="ws-muted ws-small">来自《{item.sourceTitle}》</span> : null
@@ -142,10 +142,10 @@ export function InsightsContextCard({ article }) {
               <button
                 type="button"
                 className="ws-link"
-                onClick={() => {
-                  seed({ action: p.exception ? `${p.action}（例外：${p.exception}）` : p.action })
-                  void mutateGrowth('principle.markUsed', { id: p.id })
-                }}
+                onClick={() => seed({
+                  action: p.exception ? `${p.action}（例外：${p.exception}）` : p.action,
+                  principleId: p.id,
+                })}
               >
                 改稿时带上
               </button>

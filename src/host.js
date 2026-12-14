@@ -2479,12 +2479,48 @@ export async function route(deps, req, res) {
           if (expectedRevision !== undefined && expectedRevision !== curRev) {
             throw Object.assign(new Error('这条证据已被其他操作更新，请刷新后重试'), { status: 409 })
           }
+          const nextLabel = payload.label !== undefined ? String(payload.label ?? '').trim().slice(0, 80) : (cur.label ?? '')
+          const nextSide = payload.side !== undefined ? payload.side : (cur.side ?? 'support')
+          if (nextLabel === (cur.label ?? '') && nextSide === (cur.side ?? 'support')) return
+          const prevHistory = Array.isArray(cur.groupingHistory) ? cur.groupingHistory : []
+          const groupingHistory = [...prevHistory, { label: cur.label ?? '', side: cur.side ?? 'support' }].slice(-10)
           dict[id] = {
             ...cur,
-            ...(payload.label !== undefined ? { label: String(payload.label ?? '').trim().slice(0, 80) } : {}),
-            ...(payload.side !== undefined ? { side: payload.side } : {}),
+            label: nextLabel,
+            side: nextSide,
+            groupingHistory,
             revision: curRev + 1,
           }
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
+      if (op === 'evidence.undo') {
+        const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+        const expectedRevision = payload.expectedRevision
+        if (!id || BAD_KEY.has(id)) throw Object.assign(new Error('缺少证据标识'), { status: 400 })
+        if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 0)) {
+          throw Object.assign(new Error('无效的版本号'), { status: 400 })
+        }
+        await deps.insightsStore.update(state => {
+          const dict = state.reviewEvidence ?? {}
+          if (!Object.hasOwn(dict, id)) throw Object.assign(new Error('找不到这条证据'), { status: 404 })
+          const cur = dict[id]
+          const curRev = cur.revision ?? 0
+          if (expectedRevision !== undefined && expectedRevision !== curRev) {
+            throw Object.assign(new Error('这条证据已被其他操作更新，请刷新后重试'), { status: 409 })
+          }
+          const history = Array.isArray(cur.groupingHistory) ? [...cur.groupingHistory] : []
+          if (!history.length) throw Object.assign(new Error('没有可撤销的归组修改'), { status: 400 })
+          const prev = history.pop()
+          const next = {
+            ...cur,
+            label: String(prev?.label ?? '').trim().slice(0, 80),
+            side: EVIDENCE_SIDES.includes(prev?.side) ? prev.side : 'support',
+            revision: curRev + 1,
+          }
+          if (history.length) next.groupingHistory = history
+          else delete next.groupingHistory
+          dict[id] = next
         })
         return json(res, 200, await insightsView(deps, body.range))
       }
@@ -2735,13 +2771,15 @@ export async function route(deps, req, res) {
           const byLesson = lessonId ? items.find(row => row.lessonId === lessonId && row.methodId) : null
           methodId = byLesson?.methodId ?? randomUUID()
         }
+        const nowIso = new Date().toISOString()
         const baseFields = existing
           ? {
             ...existing,
+            updatedAt: nowIso,
             revision: (existing.revision ?? 0) + 1,
             ...(draftChanged ? { adoption: 'pending', actual: '', activeDecisionId: null } : {}),
           }
-          : newAttemptFields(methodId, primaryMetric)
+          : { ...newAttemptFields(methodId, primaryMetric), createdAt: nowIso, updatedAt: nowIso }
         const item = {
           ...baseFields,
           id: existing?.id ?? randomUUID(),

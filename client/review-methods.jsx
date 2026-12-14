@@ -3,10 +3,12 @@ import React from 'react'
 import { summarizeMethodEvidence, summarizeNoteEvidence } from '../src/review-growth/evidence.js'
 import { fetchGrowthCandidates, mutateGrowth } from './state.js'
 
-const WINDOW_MODES = [['90', '近 90 天'], ['all', '全部']]
+const WINDOW_MODES = [['90', '近 90 天'], ['custom', '自定义'], ['all', '全部']]
 
 export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   const [windowMode, setWindowMode] = React.useState('90')
+  const [customFrom, setCustomFrom] = React.useState('')
+  const [customTo, setCustomTo] = React.useState('')
   const [topicFilter, setTopicFilter] = React.useState('')
   const [expanded, setExpanded] = React.useState(false)
   const [workbenchOpen, setWorkbenchOpen] = React.useState(false)
@@ -68,12 +70,20 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
     () => [...new Set(Object.values(reviewEvidence).map(e => String(e?.label ?? '').trim()).filter(Boolean))],
     [reviewEvidence],
   )
-  const rangeOverride = windowMode === 'all' ? { from: '0000-01-01', to: '9999-12-31' } : null
+  const customRangeInvalid = Boolean(windowMode === 'custom' && customFrom && customTo && customFrom > customTo)
+  const rangeOverride = React.useMemo(() => {
+    if (windowMode === 'all') return { from: '0000-01-01', to: '9999-12-31' }
+    if (windowMode === 'custom' && customFrom && customTo && customFrom <= customTo) {
+      return { from: customFrom, to: customTo }
+    }
+    return null
+  }, [windowMode, customFrom, customTo])
 
   const methodSum = React.useMemo(
     () => summarizeMethodEvidence({
       experiments: insights?.experiments ?? [],
       reviewDecisions: insights?.reviewDecisions ?? {},
+      primaryAttemptByDraft: insights?.primaryAttemptByDraft ?? {},
       articles: insights?.articles ?? [],
       details: insights?.details ?? [],
       drafts: insights?.drafts ?? [],
@@ -91,18 +101,27 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
     [reviewEvidence, rangeOverride, topicFilter],
   )
 
+  const invalidatePendingFetch = React.useCallback(() => {
+    reqSeqRef.current += 1
+    setLoadingCands(false)
+  }, [])
+
   const loadCandidates = React.useCallback(async () => {
     const seq = ++reqSeqRef.current
     setLoadingCands(true)
-    const res = await fetchGrowthCandidates()
-    if (seq !== reqSeqRef.current) return
-    setLoadingCands(false)
-    if (res) setCandData(res)
+    try {
+      const res = await fetchGrowthCandidates()
+      if (seq !== reqSeqRef.current) return
+      if (res) setCandData(res)
+    } finally {
+      if (seq === reqSeqRef.current) setLoadingCands(false)
+    }
   }, [])
 
   React.useEffect(() => {
     if (workbenchOpen) void loadCandidates()
-  }, [workbenchOpen, loadCandidates])
+    else invalidatePendingFetch()
+  }, [workbenchOpen, loadCandidates, invalidatePendingFetch])
 
   const openWorkbench = () => setWorkbenchOpen(v => !v)
   const toggleArticleSelect = key => setSelectedArticles(prev => {
@@ -115,7 +134,9 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   const activeWindow = noteSum.window || methodSum.window
   const windowLabel = windowMode === 'all'
     ? '全部已发表文章'
-    : (activeWindow ? `${activeWindow.from} 至 ${activeWindow.to}（近 90 天）` : '暂无有效发表日期')
+    : windowMode === 'custom'
+      ? (rangeOverride ? `${rangeOverride.from} 至 ${rangeOverride.to}（自定义范围）` : '请选择有效的起止日期')
+      : (activeWindow ? `${activeWindow.from} 至 ${activeWindow.to}（近 90 天）` : '暂无有效发表日期')
 
   const topRecurring = noteSum.patterns.find(p => p.recurring) ?? null
   const topInvited = methodSum.methods.find(m => m.counts.invite) ?? null
@@ -126,7 +147,7 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
     const map = new Map()
     for (const c of candData?.candidates ?? []) {
       if (topicFilter && String(c.topic ?? '').trim() !== topicFilter) continue
-      if (windowMode === '90' && activeWindow && c.publishedAt && (c.publishedAt < activeWindow.from || c.publishedAt > activeWindow.to)) continue
+      if (windowMode !== 'all' && activeWindow && c.publishedAt && (c.publishedAt < activeWindow.from || c.publishedAt > activeWindow.to)) continue
       if (!map.has(c.articleKey)) {
         map.set(c.articleKey, {
           articleKey: c.articleKey,
@@ -198,7 +219,11 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
                 className={windowMode === id ? 'is-on' : ''}
                 aria-pressed={windowMode === id}
                 onClick={() => {
-                  reqSeqRef.current += 1
+                  invalidatePendingFetch()
+                  if (id === 'custom' && !customFrom && !customTo && activeWindow) {
+                    setCustomFrom(activeWindow.from)
+                    setCustomTo(activeWindow.to)
+                  }
                   setWindowMode(id)
                 }}
               >
@@ -206,12 +231,29 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
               </button>
             ))}
           </div>
+          {windowMode === 'custom' ? (
+            <div className="ws-methods-custom-range" role="group" aria-label="自定义起止日期">
+              <input
+                type="date"
+                aria-label="开始日期"
+                value={customFrom}
+                onChange={e => { invalidatePendingFetch(); setCustomFrom(e.target.value) }}
+              />
+              <span className="ws-muted ws-small">至</span>
+              <input
+                type="date"
+                aria-label="结束日期"
+                value={customTo}
+                onChange={e => { invalidatePendingFetch(); setCustomTo(e.target.value) }}
+              />
+            </div>
+          ) : null}
           {topicOptions.length ? (
             <select
               aria-label="按题材筛选写法证据"
               value={topicFilter}
               onChange={e => {
-                reqSeqRef.current += 1
+                invalidatePendingFetch()
                 setTopicFilter(e.target.value)
               }}
             >
@@ -224,6 +266,14 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
           </button>
         </div>
       </div>
+      {customRangeInvalid ? (
+        <p className="ws-muted ws-small" role="alert">开始日期不能晚于结束日期，请重新选择自定义范围。</p>
+      ) : null}
+      {methodSum.ambiguousDrafts?.length ? (
+        <p className="ws-muted ws-small" role="status">
+          另有 {methodSum.ambiguousDrafts.length} 篇草稿同时关联到多篇发表记录，已暂不计入统计，请在「单篇明细」中确认唯一关联。
+        </p>
+      ) : null}
 
       {/* 首屏只突出一条最值得复查的观察；证据不足时只给平静的手选入口 */}
       {topRecurring ? (
@@ -331,6 +381,10 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
                                 onClick={() => { setEditingEvId(ev.id); setEditEvLabel(ev.label ?? ''); setEditEvSide(ev.side ?? 'support') }}>改组 / 拆分</button>
                               <button type="button" className="ws-link" disabled={Boolean(pending)}
                                 onClick={() => void mutateGrowth('evidence.update', { id: ev.id, side: 'exception', expectedRevision: ev.revision ?? 0 })}>改标为例外</button>
+                              {ev.groupingHistory?.length ? (
+                                <button type="button" className="ws-link" disabled={Boolean(pending)}
+                                  onClick={() => void mutateGrowth('evidence.undo', { id: ev.id, expectedRevision: ev.revision ?? 0 })}>撤销上次归组</button>
+                              ) : null}
                               <button type="button" className="ws-link" disabled={Boolean(pending)}
                                 onClick={() => void mutateGrowth('evidence.delete', { id: ev.id })}>移除</button>
                             </div>
@@ -359,6 +413,10 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
                     <div className="ws-review-diag-actions">
                       <button type="button" className="ws-link" disabled={Boolean(pending)}
                         onClick={() => void mutateGrowth('evidence.update', { id: ev.id, side: 'support', expectedRevision: ev.revision ?? 0 })}>改回经常出现</button>
+                      {ev.groupingHistory?.length ? (
+                        <button type="button" className="ws-link" disabled={Boolean(pending)}
+                          onClick={() => void mutateGrowth('evidence.undo', { id: ev.id, expectedRevision: ev.revision ?? 0 })}>撤销上次归组</button>
+                      ) : null}
                       <button type="button" className="ws-link" disabled={Boolean(pending)}
                         onClick={() => void mutateGrowth('evidence.delete', { id: ev.id })}>移除</button>
                     </div>

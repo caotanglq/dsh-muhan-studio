@@ -1591,6 +1591,28 @@ test('Task 13 本机跨篇候选去重、textStale vs dataStale 区分、evidenc
   assert.equal(ev.label, '首段直接给实测数字')
   assert.equal(ev.quote, '第一段直接抛出 216 条消息的实测对比结果。')
 
+  // 手动改组 / 标例外并支持撤销（evidence.update + evidence.undo）
+  const updatedEvView = await insRequest(deps, 'insights/growth', {
+    post: { op: 'evidence.update', payload: { id: ev.id, label: '拆分后的新标签', side: 'exception', expectedRevision: ev.revision } },
+  })
+  const updatedEv = updatedEvView.reviewEvidence[ev.id]
+  assert.equal(updatedEv.label, '拆分后的新标签')
+  assert.equal(updatedEv.side, 'exception')
+  assert.equal(updatedEv.groupingHistory.length, 1)
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'evidence.undo', payload: { id: ev.id, expectedRevision: ev.revision } },
+  }), { status: 409 })
+  const undoneEvView = await insRequest(deps, 'insights/growth', {
+    post: { op: 'evidence.undo', payload: { id: ev.id, expectedRevision: updatedEv.revision } },
+  })
+  const undoneEv = undoneEvView.reviewEvidence[ev.id]
+  assert.equal(undoneEv.label, '首段直接给实测数字')
+  assert.equal(undoneEv.side, 'support')
+  assert.equal(undoneEv.groupingHistory, undefined)
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'evidence.undo', payload: { id: ev.id, expectedRevision: undoneEv.revision } },
+  }), { status: 400 })
+
   // 原稿正文改动（textStale=true）：未收藏的本机候选被剔除，但已保存的短摘录仍在 reviewEvidence 中可读
   await store.update(s => { s.articles[0].blocks[1].text = '彻底重写后的第一段，原句已经不在了。' })
   const candsTextStale = await insRequest(deps, 'insights/growth-candidates')

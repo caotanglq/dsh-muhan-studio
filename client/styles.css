@@ -25822,7 +25822,8 @@ body[data-ds-dark-theme] dialog.ws-dialog.ws-dp-dialog {
   align-items: center;
   gap: 8px;
 }
-.ws-methods-toolbar select {
+.ws-methods-toolbar select,
+.ws-methods-custom-range input {
   min-height: 32px;
   padding: 0 8px;
   border: 1px solid var(--line);
@@ -25831,6 +25832,7 @@ body[data-ds-dark-theme] dialog.ws-dialog.ws-dp-dialog {
   color: var(--ink);
   font-size: 12.5px;
 }
+.ws-methods-custom-range { display: inline-flex; align-items: center; gap: 6px; }
 .ws-methods-hero,
 .ws-methods-workbench,
 .ws-methods-pattern-card {

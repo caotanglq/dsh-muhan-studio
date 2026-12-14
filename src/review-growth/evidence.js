@@ -84,6 +84,7 @@ function inDateRange(day, range) {
 export function summarizeMethodEvidence({
   experiments = [],
   reviewDecisions = {},
+  primaryAttemptByDraft = {},
   articles = [],
   details = [],
   drafts = [],
@@ -91,21 +92,44 @@ export function summarizeMethodEvidence({
   topic = '',
 } = {}) {
   const cleanTopic = String(topic ?? '').trim()
-  const articleByDraftId = new Map()
   const articleByKey = new Map()
+  const detailByArticleKey = new Map()
+  const publishedByDraftId = new Map()
+  const addDraftMatch = (draftId, entry) => {
+    if (!draftId || !entry?.key) return
+    if (!publishedByDraftId.has(draftId)) publishedByDraftId.set(draftId, new Map())
+    const map = publishedByDraftId.get(draftId)
+    const prev = map.get(entry.key)
+    map.set(entry.key, {
+      key: entry.key,
+      title: prev?.title || entry.title || '',
+      publishedAt: prev?.publishedAt || entry.publishedAt || null,
+      topic: entry.topic || prev?.topic || '',
+    })
+  }
   for (const row of Array.isArray(articles) ? articles : []) {
     if (!row?.key) continue
     articleByKey.set(row.key, row)
-    if (row.matched && row.articleId && !articleByDraftId.has(row.articleId)) {
-      articleByDraftId.set(row.articleId, row)
+    if (row.matched && row.articleId) {
+      addDraftMatch(row.articleId, { key: row.key, title: row.title, publishedAt: row.publishedAt, topic: '' })
     }
   }
-  const detailByArticleKey = new Map()
   for (const d of Array.isArray(details) ? details : []) {
-    if (d?.articleKey) detailByArticleKey.set(d.articleKey, d)
+    if (!d?.articleKey) continue
+    detailByArticleKey.set(d.articleKey, d)
+    if (d.draftId) {
+      const row = articleByKey.get(d.articleKey)
+      addDraftMatch(d.draftId, {
+        key: d.articleKey,
+        title: row?.title || d.title,
+        publishedAt: row?.publishedAt || d.publishedAt,
+        topic: d.topic || '',
+      })
+    }
   }
   const draftById = new Map((Array.isArray(drafts) ? drafts : []).map(d => [d?.id, d]))
   const decisions = reviewDecisions && typeof reviewDecisions === 'object' ? reviewDecisions : {}
+  const primaries = primaryAttemptByDraft && typeof primaryAttemptByDraft === 'object' ? primaryAttemptByDraft : {}
 
   const allPublishedDates = [
     ...[...articleByKey.values()].map(a => a.publishedAt),
@@ -114,22 +138,39 @@ export function summarizeMethodEvidence({
   const window = range?.from && range?.to ? range : defaultEvidenceWindow(allPublishedDates, 90)
 
   const byMethod = new Map()
-  for (const exp of Array.isArray(experiments) ? experiments : []) {
-    if (!exp || typeof exp !== 'object' || exp.adoption !== 'used' || !exp.draftId) continue
-    // 只有已确认匹配的发表稿才能当 targetKey
-    const matchedRow = articleByDraftId.get(exp.draftId) ?? null
-    const matchedDetail = matchedRow ? detailByArticleKey.get(matchedRow.key) ?? null
-      : (Array.isArray(details) ? details.find(d => d?.draftId === exp.draftId && d?.articleKey) ?? null : null)
-    const targetKey = matchedRow?.key ?? matchedDetail?.articleKey ?? null
-    if (!targetKey) continue
-    const publishedAt = matchedRow?.publishedAt ?? matchedDetail?.publishedAt ?? null
-    if (!inDateRange(publishedAt, window)) continue
-    const rowTopic = String(matchedDetail?.topic || draftById.get(exp.draftId)?.reviewTopic || '').trim()
-    if (cleanTopic && rowTopic !== cleanTopic) continue
+  const ambiguousDrafts = []
+  const seenAmbiguous = new Set()
+  const expList = Array.isArray(experiments) ? experiments : []
+  expList.forEach((exp, index) => {
+    if (!exp || typeof exp !== 'object' || exp.adoption !== 'used' || !exp.draftId) return
+    // 只有唯一且已确认匹配的发表稿才能当 targetKey；多篇匹配同草稿时判歧义不静默选第一篇
+    const matchesMap = publishedByDraftId.get(exp.draftId)
+    if (!matchesMap || matchesMap.size === 0) return
+    if (matchesMap.size > 1) {
+      const ambKey = `${exp.methodId || exp.id}:${exp.draftId}`
+      if (!seenAmbiguous.has(ambKey)) {
+        seenAmbiguous.add(ambKey)
+        ambiguousDrafts.push({
+          draftId: exp.draftId,
+          experimentId: exp.id,
+          methodId: exp.methodId || exp.id,
+          candidates: [...matchesMap.values()],
+        })
+      }
+      return
+    }
+    const [matched] = matchesMap.values()
+    const targetKey = matched.key
+    const matchedDetail = detailByArticleKey.get(targetKey) ?? null
+    const publishedAt = matched.publishedAt ?? matchedDetail?.publishedAt ?? null
+    if (!inDateRange(publishedAt, window)) return
+    const rowTopic = String(matchedDetail?.topic || matched.topic || draftById.get(exp.draftId)?.reviewTopic || '').trim()
+    if (cleanTopic && rowTopic !== cleanTopic) return
 
     const activeDec = exp.activeDecisionId && Object.hasOwn(decisions, exp.activeDecisionId)
       ? decisions[exp.activeDecisionId]
       : null
+    const activityAt = String(activeDec?.decidedAt || exp.decidedAt || exp.updatedAt || exp.createdAt || '')
     const methodId = exp.methodId || exp.id
     if (!byMethod.has(methodId)) {
       byMethod.set(methodId, {
@@ -141,8 +182,9 @@ export function summarizeMethodEvidence({
     }
     byMethod.get(methodId).records.push({
       experimentId: exp.id,
+      draftId: exp.draftId,
       targetKey,
-      targetTitle: matchedRow?.title ?? matchedDetail?.title ?? draftById.get(exp.draftId)?.title ?? '',
+      targetTitle: matched.title || matchedDetail?.title || draftById.get(exp.draftId)?.title || '',
       publishedAt,
       topic: rowTopic,
       action: exp.action || '',
@@ -152,26 +194,38 @@ export function summarizeMethodEvidence({
       basis: activeDec?.basis ?? (exp.result ? 'self' : null),
       reason: activeDec?.reason ?? '',
       conflict: Boolean(exp.decisionConflict),
-      revision: exp.revision ?? 0,
+      isPrimary: primaries[exp.draftId] === exp.id,
+      activityAt,
+      orderIndex: index,
     })
-  }
+  })
+
+  // 同一目标发表稿内选择当前记录：优先明确主尝试指针，其次按判断/更新时间降序，最后按创建列表顺序（绝不跨记录比较单条 revision）。
+  const pickCurrentRecord = rows => [...rows].sort((a, b) => (
+    Number(b.isPrimary) - Number(a.isPrimary)
+    || b.activityAt.localeCompare(a.activityAt)
+    || a.orderIndex - b.orderIndex
+  ))[0]
 
   const methods = []
   for (const group of byMethod.values()) {
-    // 同一发表稿多次记录只取当前最新 revision 的一条，不重复计数
-    const sorted = [...group.records].sort((a, b) => (b.revision - a.revision) || String(b.publishedAt ?? '').localeCompare(String(a.publishedAt ?? '')))
+    const byTarget = new Map()
+    for (const rec of group.records) {
+      if (!byTarget.has(rec.targetKey)) byTarget.set(rec.targetKey, [])
+      byTarget.get(rec.targetKey).push(rec)
+    }
     const deduped = []
-    const seenTarget = new Set()
     let excludedConflict = 0
-    for (const rec of sorted) {
-      if (rec.conflict) {
+    for (const targetRows of byTarget.values()) {
+      const current = pickCurrentRecord(targetRows)
+      // 若该目标稿的当前记录存在未解决判断分叉，排除整个目标稿，不回退旧记录
+      if (current.conflict) {
         excludedConflict += 1
         continue
       }
-      if (seenTarget.has(rec.targetKey)) continue
-      seenTarget.add(rec.targetKey)
-      deduped.push(rec)
+      deduped.push(current)
     }
+    deduped.sort((a, b) => String(b.publishedAt ?? '').localeCompare(String(a.publishedAt ?? '')))
     const counts = methodCounts(deduped)
     const selfCount = deduped.filter(r => r.result && r.basis === 'self').length
     const stopRecords = deduped.filter(r => r.result === 'stop')
@@ -188,7 +242,7 @@ export function summarizeMethodEvidence({
     })
   }
   methods.sort((a, b) => Number(b.counts.invite) - Number(a.counts.invite) || b.counts.used - a.counts.used || b.counts.repeat - a.counts.repeat)
-  return { window, topic: cleanTopic, methods }
+  return { window, topic: cleanTopic, methods, ambiguousDrafts }
 }
 
 /**

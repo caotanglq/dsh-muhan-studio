@@ -86,3 +86,74 @@ test('G14 按独立发表稿计算写法证据与 90 天默认窗口边界', asy
   assert.equal(noteSum.patterns[0].exceptionCount, 1)
   assert.deepEqual(evidenceSides([{ id: 'a', side: 'support' }, { id: 'b', side: 'exception' }, { id: 'c' }]), { support: ['a'], exception: ['b'] })
 })
+
+test('4A 回归：不跨记录比 revision、当前记录冲突排除整个目标稿、同草稿多篇发表报歧义', async () => {
+  const { summarizeMethodEvidence } = await import('../src/review-growth/evidence.js')
+  const articles = [
+    { key: 'k1', title: '文章1', publishedAt: '2026-12-01', matched: true, articleId: 'd1' },
+    { key: 'k2', title: '文章2', publishedAt: '2026-12-05', matched: true, articleId: 'd2' },
+    { key: 'k_amb_1', title: '歧义发表A', publishedAt: '2026-12-06', matched: true, articleId: 'd_amb' },
+    { key: 'k_amb_2', title: '歧义发表B', publishedAt: '2026-12-07', matched: true, articleId: 'd_amb' },
+  ]
+
+  // 1a) 较早记录 revision=10（repeat），较新记录 revision=1（stop）：按时间/主指针选较新记录，不跨记录比 revision
+  const resNewer = summarizeMethodEvidence({
+    articles,
+    experiments: [
+      { id: 'e_old', methodId: 'm1', action: '先放截图', draftId: 'd1', adoption: 'used', result: 'repeat', activeDecisionId: 'dec_old', revision: 10 },
+      { id: 'e_new', methodId: 'm1', action: '先放截图', draftId: 'd1', adoption: 'used', result: 'stop', activeDecisionId: 'dec_new', revision: 1 },
+    ],
+    reviewDecisions: {
+      dec_old: { id: 'dec_old', experimentId: 'e_old', result: 'repeat', basis: 'self', decidedAt: '2026-12-02T00:00:00Z' },
+      dec_new: { id: 'dec_new', experimentId: 'e_new', result: 'stop', basis: 'data', decidedAt: '2026-12-10T00:00:00Z' },
+    },
+  })
+  const m1 = resNewer.methods.find(m => m.methodId === 'm1')
+  assert.equal(m1.counts.used, 1)
+  assert.equal(m1.counts.repeat, 0)
+  assert.equal(m1.stopCount, 1)
+  assert.equal(m1.records[0].experimentId, 'e_new')
+
+  // 1b) 若明确指定 primaryAttemptByDraft 指向某条记录，优先采信当前主尝试指针
+  const resPrimary = summarizeMethodEvidence({
+    articles,
+    primaryAttemptByDraft: { d1: 'e_old' },
+    experiments: [
+      { id: 'e_new', methodId: 'm1', action: '先放截图', draftId: 'd1', adoption: 'used', result: 'stop', activeDecisionId: 'dec_new', revision: 1 },
+      { id: 'e_old', methodId: 'm1', action: '先放截图', draftId: 'd1', adoption: 'used', result: 'repeat', activeDecisionId: 'dec_old', revision: 2 },
+    ],
+    reviewDecisions: {
+      dec_old: { id: 'dec_old', experimentId: 'e_old', result: 'repeat', basis: 'self', decidedAt: '2026-12-02T00:00:00Z' },
+      dec_new: { id: 'dec_new', experimentId: 'e_new', result: 'stop', basis: 'data', decidedAt: '2026-12-10T00:00:00Z' },
+    },
+  })
+  assert.equal(resPrimary.methods[0].records[0].experimentId, 'e_old')
+
+  // 1c) 当前记录有 decisionConflict，旧记录正常：必须排除整个目标稿，绝不回退到旧记录继续计数
+  const resConflict = summarizeMethodEvidence({
+    articles,
+    experiments: [
+      { id: 'e_cur_conflict', methodId: 'm_cf', action: '短开头', draftId: 'd2', adoption: 'used', result: 'repeat', decisionConflict: true, activeDecisionId: 'dec_cf', revision: 1 },
+      { id: 'e_old_ok', methodId: 'm_cf', action: '短开头', draftId: 'd2', adoption: 'used', result: 'repeat', decisionConflict: false, activeDecisionId: 'dec_ok', revision: 8 },
+    ],
+    reviewDecisions: {
+      dec_cf: { id: 'dec_cf', experimentId: 'e_cur_conflict', result: 'repeat', decidedAt: '2026-12-12T00:00:00Z' },
+      dec_ok: { id: 'dec_ok', experimentId: 'e_old_ok', result: 'repeat', decidedAt: '2026-12-06T00:00:00Z' },
+    },
+  })
+  const mCf = resConflict.methods.find(m => m.methodId === 'm_cf')
+  assert.equal(mCf.counts.used, 0)
+  assert.equal(mCf.excludedConflict, 1)
+
+  // 2) 同一草稿绑定两篇不同发表记录：不静默取第一篇，直接排除并暴露 ambiguousDrafts
+  const resAmbig = summarizeMethodEvidence({
+    articles,
+    experiments: [
+      { id: 'e_amb', methodId: 'm_amb', action: '改标题', draftId: 'd_amb', adoption: 'used', result: 'repeat', revision: 1 },
+    ],
+  })
+  assert.equal(resAmbig.methods.length, 0)
+  assert.equal(resAmbig.ambiguousDrafts.length, 1)
+  assert.equal(resAmbig.ambiguousDrafts[0].draftId, 'd_amb')
+  assert.equal(resAmbig.ambiguousDrafts[0].candidates.length, 2)
+})

@@ -14,7 +14,7 @@ import { COVER_STYLES, CUSTOM_COVER_STYLE_LIMITS, resolveCoverStyleName } from '
 import React from 'react'
 import { cardMarkdown, emphasisFormats, formatSelection, insertFormats } from './editor-format.js'
 import { ColophonSlipModal } from './colophon-slip.jsx'
-import { act, checkCloudBannerOnStartup, confirmAction, copyDetectionText, copyMarkdown, copyText, countCurrentParagraphDrafts, deleteArticle, deleteCustomCoverStyle, dismissCloudBanner, dispatchAntigravityCollab, getState, loadCoverStyles, loadInsights, loadLayout, loadRevisions, loadSettings, loadVersion, openColophonSlip, openCustomCoverStyleWizard, openStyleWizard, previewMarkdownReimport, refresh, reimportMarkdown, rememberArticleView, rememberLayoutPreview, replaceArticleText, retryAssetCleanup, runCloudBannerAction, setQuickCaptureOpen, setState, startCollabWatch, stopCollabWatch, toast, uploadImage, uploadReport, useAllTimeReads, useStudio } from './state.js'
+import { act, checkCloudBannerOnStartup, confirmAction, copyDetectionText, copyMarkdown, copyText, countCurrentParagraphDrafts, deleteArticle, deleteCustomCoverStyle, dismissCloudBanner, dispatchAntigravityCollab, getState, loadCoverStyles, loadInsights, loadLayout, loadRevisions, loadSettings, loadVersion, mutateGrowth, openColophonSlip, openCustomCoverStyleWizard, openStyleWizard, previewMarkdownReimport, refresh, reimportMarkdown, rememberArticleView, rememberLayoutPreview, replaceArticleText, retryAssetCleanup, runCloudBannerAction, setQuickCaptureOpen, setState, startCollabWatch, stopCollabWatch, toast, uploadImage, uploadReport, useAllTimeReads, useStudio } from './state.js'
 import { describeCloudBanner } from './cloud-sync-model.js'
 import { DshModelDialog } from './model-dialog.jsx'
 import { SettingsDialog } from './settings-dialog.jsx'
@@ -2553,12 +2553,17 @@ function ChatPane({ article }) {
   const [text, setText] = React.useState(() => chatInputs.get(article.id) ?? '')
   const [pendingSeed, setPendingSeed] = React.useState(null)
   const [includeSeedQuote, setIncludeSeedQuote] = React.useState(true)
+  const pendingPrincipleIdsRef = React.useRef(new Set())
   React.useLayoutEffect(() => {
     if (text) chatInputs.set(article.id, text)
-    else chatInputs.delete(article.id)
+    else {
+      chatInputs.delete(article.id)
+      pendingPrincipleIdsRef.current.clear()
+    }
   }, [article.id, text])
   React.useEffect(() => {
     setPendingSeed(prev => (prev && prev.draftId !== article.id ? null : prev))
+    pendingPrincipleIdsRef.current.clear()
   }, [article.id])
   const seed = useStudio(s => s.chatDraftSeed)
   const hasDirectModel = useStudio(s => Boolean(s.data?.model))
@@ -2605,10 +2610,16 @@ function ChatPane({ article }) {
       el.setSelectionRange(el.value.length, el.value.length)
     })
   }, [seed, article.id])
+  const flushMarkedPrinciples = () => {
+    const ids = [...pendingPrincipleIdsRef.current]
+    pendingPrincipleIdsRef.current.clear()
+    for (const id of ids) void mutateGrowth('principle.markUsed', { id })
+  }
   const applyPendingSeed = choice => {
     if (!pendingSeed) return
     const composed = composeReviewSeed({ action: pendingSeed.action, quote: pendingSeed.quote, includeQuote: includeSeedQuote })
     if (choice === 'append' && composed) {
+      if (pendingSeed.principleId) pendingPrincipleIdsRef.current.add(pendingSeed.principleId)
       setText(prev => seedText(prev, composed, 'append'))
       requestAnimationFrame(() => {
         const el = inputRef.current
@@ -2624,12 +2635,16 @@ function ChatPane({ article }) {
     const message = text.trim()
     if (!message || busy) return
     if (isAntigravity && !hasDirectModel) {
-      await sendToAntigravity(message)
+      const ok = await sendToAntigravity(message)
+      if (ok) flushMarkedPrinciples()
       return
     }
-    if (await act('chat', { message }) && chatInputs.get(article.id) === text) {
-      chatInputs.delete(article.id)
-      setText('')
+    if (await act('chat', { message })) {
+      flushMarkedPrinciples()
+      if (chatInputs.get(article.id) === text) {
+        chatInputs.delete(article.id)
+        setText('')
+      }
     }
   }
   const lastUndoable = article.canUndo ? article.chat.findLastIndex(turn => turn.undoable) : -1
