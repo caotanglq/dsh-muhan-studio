@@ -758,3 +758,64 @@ test('稿面原稿关联器：去转义、折叠重复副本、智能推荐与�
     [{ text: '先看剪完的', hit: false }, { text: '成片', hit: true }, { text: '效果', hit: false }],
   )
 })
+
+test('Task 1 收藏与稿件引用分离：读写、去重、并发版本、删除级联清理与跨区防伪', async () => {
+  const { route } = await import('../src/host.js')
+  const { referenceKey } = await import('../src/review-growth/references.js')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-growth-t1-')))
+  const d1 = { ...createArticle({ title: '新稿甲' }), id: 'draft_a' }
+  const d2 = { ...createArticle({ title: '新稿乙' }), id: 'draft_b' }
+  const pub = { ...createArticle({ title: '已发稿' }), id: 'draft_pub', publishedAt: '2026-12-01' }
+  const arch = { ...createArticle({ title: '归档稿' }), id: 'draft_arch', archivedAt: '2026-12-02' }
+  await store.update(s => { s.articles.push(d1, d2, pub, arch) })
+  const deps = { ...insDeps(store), route }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key, title } = view0.articles[0]
+
+  // 旧收藏在稿面首次读 insights/data 时即完成幂等迁移
+  const legacy = new JsonStore(store.root, { file: 'review-lessons.json', empty: { items: [] } })
+  await legacy.update(s => { s.items = [{ key, title, text: '讲效果紧跟实测数字', part: '正文', quote: '216 条消息' }] })
+  const afterRead = await insRequest(deps, 'insights/data')
+  const [lesson] = Object.values(afterRead.savedLessons)
+  assert.ok(lesson?.id)
+  assert.deepEqual(afterRead.draftReferences, {})
+  assert.deepEqual(afterRead.primaryAttemptByDraft, {})
+
+  const growth = (op, payload) => insRequest(deps, 'insights/growth', { post: { op, payload } })
+  // 两个草稿引用同一收藏；重复提交幂等
+  const r1 = await growth('reference.set', { draftId: d1.id, lessonId: lesson.id, state: 'pinned' })
+  const r1Again = await growth('reference.set', { draftId: d1.id, lessonId: lesson.id, state: 'pinned' })
+  const k1 = referenceKey(d1.id, lesson.id)
+  assert.equal(r1.draftReferences[k1].revision, 1)
+  assert.equal(r1Again.draftReferences[k1].revision, 1)
+  await growth('reference.set', { draftId: d2.id, lessonId: lesson.id, state: 'pinned' })
+
+  // 隐藏甲（带版本号），移除乙；过时版本号报 409
+  const hidden = await growth('reference.set', { draftId: d1.id, lessonId: lesson.id, state: 'hidden', expectedRevision: 1 })
+  assert.equal(hidden.draftReferences[k1].state, 'hidden')
+  assert.equal(hidden.draftReferences[k1].revision, 2)
+  await assert.rejects(growth('reference.set', { draftId: d1.id, lessonId: lesson.id, state: 'pinned', expectedRevision: 1 }), { status: 409 })
+  const removed = await growth('reference.set', { draftId: d2.id, lessonId: lesson.id, state: 'removed' })
+  assert.equal(removed.draftReferences[referenceKey(d2.id, lesson.id)], undefined)
+
+  // 负例：已发表、已归档、跨区假 ID、未知 op
+  await assert.rejects(growth('reference.set', { draftId: pub.id, lessonId: lesson.id, state: 'pinned' }), { status: 400 })
+  await assert.rejects(growth('reference.set', { draftId: arch.id, lessonId: lesson.id, state: 'pinned' }), { status: 400 })
+  await assert.rejects(growth('reference.set', { draftId: 'foreign_draft', lessonId: lesson.id, state: 'pinned' }), { status: 404 })
+  await assert.rejects(growth('reference.set', { draftId: d1.id, lessonId: 'foreign_lesson', state: 'pinned' }), { status: 404 })
+  await assert.rejects(growth('unknown.op', { draftId: d1.id }), { status: 400 })
+
+  // 磁盘 JSON 不含重复例句副本或全文
+  const rawStored = await deps.insightsStore.read()
+  assert.deepEqual(Object.keys(rawStored.draftReferences[k1]).sort(), ['draftId', 'lessonId', 'revision', 'state'])
+
+  // 删除收藏：同一事务清理 draftReferences，并保留独立尝试的 action、仅清失效 lessonId
+  await deps.insightsStore.update(s => {
+    s.experiments = [{ id: 'exp_keep', sourceArticleKey: key, sourceKey: null, action: '实测提前', draftId: d1.id, result: null, lessonId: lesson.id }]
+  })
+  await insRequest(deps, 'insights/review-lessons', { post: { remove: lesson.id } })
+  const afterDel = await insRequest(deps, 'insights/data')
+  assert.deepEqual(afterDel.draftReferences, {})
+  assert.equal(afterDel.experiments[0].action, '实测提前')
+  assert.equal(afterDel.experiments[0].lessonId, undefined)
+})

@@ -287,26 +287,47 @@ function lessonItem({ key, text, title, part = '', quote = '' }) {
   return { id, key, title, text, part, quote }
 }
 
-export async function reviewLessons(deps, body) {
+export async function ensureMigratedLessons(deps) {
   const { insightsStore, store } = deps
+  if (!insightsStore || !store) return
   const state = await insightsStore.read()
-  let legacy = []
   deps.legacyLessons ??= new JsonStore(store.root, { file: 'review-lessons.json', empty: { items: [] } })
   const oldItems = (await deps.legacyLessons.read()).items
   const migration = oldItems.length ? hash(JSON.stringify(oldItems)) : null
-  if (migration && !state.lessonImports?.[migration]) legacy = oldItems
-  const added = body.text !== undefined ? lessonItem(body) : null
-  if (legacy.length || added || body.remove) await insightsStore.update(current => {
+  if (!migration || state.lessonImports?.[migration]) return
+  await insightsStore.update(current => {
+    if (current.lessonImports?.[migration]) return
     const lessons = current.lessons ??= {}
-    if (legacy.length && !current.lessonImports?.[migration]) {
-      for (const old of legacy) {
-        const item = lessonItem(old)
-        lessons[item.id] ??= item
-      }
-      current.lessonImports = { ...current.lessonImports, [migration]: true }
+    for (const old of oldItems) {
+      const item = lessonItem(old)
+      lessons[item.id] ??= item
     }
-    if (body.remove) delete lessons[body.remove]
-    else if (added && !lessons[added.id]) current.lessons = { [added.id]: added, ...lessons }
+    current.lessonImports = { ...current.lessonImports, [migration]: true }
+  })
+}
+
+export async function reviewLessons(deps, body) {
+  const { insightsStore } = deps
+  await ensureMigratedLessons(deps)
+  const added = body.text !== undefined ? lessonItem(body) : null
+  const removeId = typeof body.remove === 'string' && body.remove ? body.remove : ''
+  if (added || removeId) await insightsStore.update(current => {
+    const lessons = current.lessons ??= {}
+    if (removeId) {
+      delete lessons[removeId]
+      if (current.draftReferences && typeof current.draftReferences === 'object') {
+        for (const [k, ref] of Object.entries(current.draftReferences)) {
+          if (ref?.lessonId === removeId) delete current.draftReferences[k]
+        }
+      }
+      if (Array.isArray(current.experiments)) {
+        for (const exp of current.experiments) {
+          if (exp?.lessonId === removeId) delete exp.lessonId
+        }
+      }
+    } else if (added && !lessons[added.id]) {
+      current.lessons = { [added.id]: added, ...lessons }
+    }
   })
   return Object.values((await insightsStore.read()).lessons ?? {})
 }

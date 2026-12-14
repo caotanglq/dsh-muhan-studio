@@ -314,15 +314,36 @@ export function buildInsights(state, drafts, range = 'all') {
     days: [...byDate.entries()].filter(([date]) => inRange(date)).map(([date, list]) => ({ date, count: list.length, avgReads: avg(list.map(r => r.reads)), titles: list.map(r => r.title) })),
   }
   const rules = buildRules(rows)
+  const savedLessons = state.lessons && typeof state.lessons === 'object' ? { ...state.lessons } : {}
+  const draftIdSet = new Set(drafts.map(d => d.id))
+  const draftReferences = {}
+  if (state.draftReferences && typeof state.draftReferences === 'object') {
+    for (const [refKey, ref] of Object.entries(state.draftReferences)) {
+      if (!ref || typeof ref !== 'object') continue
+      if (!Object.hasOwn(savedLessons, ref.lessonId) || !draftIdSet.has(ref.draftId)) continue
+      draftReferences[refKey] = ref
+    }
+  }
+  const experiments = (state.experiments ?? []).map(item => {
+    if (!item.sourceArticleKey) return item
+    const detail = details.filter(d => d.articleKey === item.sourceArticleKey)
+      .sort((a, b) => b.importedAt.localeCompare(a.importedAt))[0]
+    return { ...item, sourceKey: detail?.key ?? null }
+  })
+  const experimentIdSet = new Set(experiments.map(item => item.id))
+  const primaryAttemptByDraft = {}
+  if (state.primaryAttemptByDraft && typeof state.primaryAttemptByDraft === 'object') {
+    for (const [draftId, attemptId] of Object.entries(state.primaryAttemptByDraft)) {
+      if (draftIdSet.has(draftId) && experimentIdSet.has(attemptId)) primaryAttemptByDraft[draftId] = attemptId
+    }
+  }
   return {
     hasData: Boolean(tendency || state.growth || details.length),
     details,
-    experiments: (state.experiments ?? []).map(item => {
-      if (!item.sourceArticleKey) return item
-      const detail = details.filter(d => d.articleKey === item.sourceArticleKey)
-        .sort((a, b) => b.importedAt.localeCompare(a.importedAt))[0]
-      return { ...item, sourceKey: detail?.key ?? null }
-    }),
+    experiments,
+    savedLessons,
+    draftReferences,
+    primaryAttemptByDraft,
     detailTargets: allRows.map(({ key, title, publishedAt }) => ({ key, title, publishedAt })),
     articleRange: window ? { from: rangeStart, to: window.to } : null,
     tendency: tendency ? { fileName: tendency.fileName, importedAt: tendency.importedAt, window } : null,

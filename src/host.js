@@ -51,7 +51,8 @@ import {
 import { END_MARK_STYLE_IDS, IMAGE_FRAME_STYLE_IDS, normalizeEndMark, normalizeImageFrame, STYLES, THEMES, detectionText, renderLayout, resolveLayoutPreferences, themeColors } from './layout.js'
 import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
-import { reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
+import { ensureMigratedLessons, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
+import { REFERENCE_STATES, referenceKey } from './review-growth/references.js'
 import { applyRule, buildInsights, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
 import { Pipeline } from './pipeline.js'
@@ -154,6 +155,7 @@ function bannerView(article) {
 }
 
 async function insightsView(deps, range = 'all') {
+  await ensureMigratedLessons(deps)
   const [insights, state] = await Promise.all([deps.insightsStore.read(), deps.store.read()])
   return buildInsights(insights, state.articles, ['7', '30', 'all'].includes(range) ? range : 'all')
 }
@@ -2152,6 +2154,51 @@ export async function route(deps, req, res) {
       return json(res, 200, await readPublicArticle(body.link, deps.fetchImpl))
     case 'insights/article-review':
       return json(res, 200, await reviewArticle(deps, body))
+    case 'insights/growth': {
+      const op = typeof body?.op === 'string' ? body.op : ''
+      const payload = body?.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : null
+      if (!payload) throw Object.assign(new Error('缺少操作参数'), { status: 400 })
+      const BAD_KEY = new Set(['__proto__', 'constructor', 'prototype'])
+      if (op === 'reference.set') {
+        const draftId = typeof payload.draftId === 'string' ? payload.draftId.trim() : ''
+        const lessonId = typeof payload.lessonId === 'string' ? payload.lessonId.trim() : ''
+        const nextState = payload.state
+        if (!draftId || !lessonId || BAD_KEY.has(draftId) || BAD_KEY.has(lessonId) || !REFERENCE_STATES.includes(nextState)) {
+          throw Object.assign(new Error('无效的引用参数'), { status: 400 })
+        }
+        const expectedRevision = payload.expectedRevision
+        if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 0)) {
+          throw Object.assign(new Error('无效的版本号'), { status: 400 })
+        }
+        await ensureMigratedLessons(deps)
+        await deps.insightsStore.update(async state => {
+          const articles = (await store.read()).articles
+          const draft = articles.find(a => a.id === draftId)
+          if (!draft) throw Object.assign(new Error('找不到目标稿件'), { status: 404 })
+          if (draft.publishedAt || draft.archivedAt) {
+            throw Object.assign(new Error('只能为未发表且未归档的稿件设置参考'), { status: 400 })
+          }
+          if (!state.lessons || !Object.hasOwn(state.lessons, lessonId)) {
+            throw Object.assign(new Error('找不到对应的收藏经验'), { status: 404 })
+          }
+          const key = referenceKey(draftId, lessonId)
+          const refs = state.draftReferences ??= {}
+          const existing = Object.hasOwn(refs, key) ? refs[key] : null
+          const curRev = existing?.revision ?? 0
+          if (expectedRevision !== undefined && expectedRevision !== curRev) {
+            throw Object.assign(new Error('该引用已被其他操作更新，请刷新后重试'), { status: 409 })
+          }
+          if (nextState === 'removed') {
+            delete refs[key]
+            return
+          }
+          if (existing && existing.state === nextState && expectedRevision === undefined) return
+          refs[key] = { draftId, lessonId, state: nextState, revision: curRev + 1 }
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
+      throw Object.assign(new Error(`不支持的复盘成长操作：${op}`), { status: 400 })
+    }
     case 'insights/experiment':
       await deps.insightsStore.update(async state => {
         const items = state.experiments ?? []
