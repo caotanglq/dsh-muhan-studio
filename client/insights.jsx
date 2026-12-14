@@ -300,6 +300,39 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
     }
   }
   const ratio = value => value == null ? '—' : `${(value * 100).toFixed(2)}%`
+  const formatSnapVal = (id, val) => {
+    if (val == null || !Number.isFinite(val)) return '—'
+    if (id === 'duration') return `${fmt(Math.round(val))} 秒`
+    return ratio(val)
+  }
+  const snapshotRows = ['completion', 'openRate', 'duration']
+    .map(id => {
+      const cmp = comparisons?.[id]
+      if (!cmp || (cmp.before == null && cmp.after == null)) return null
+      const isPrimary = experiment?.primaryMetric === id
+      const frozenMatch = activeDecision?.stale && !showLiveOnStale && activeDecision.pair?.basis === 'snapshot' && activeDecision.pair?.metric === id
+        ? activeDecision.pair
+        : null
+      const before = frozenMatch ? frozenMatch.before : cmp.before
+      const after = frozenMatch ? frozenMatch.after : cmp.after
+      const delta = frozenMatch ? frozenMatch.delta : cmp.delta
+      const srcAge = frozenMatch ? frozenMatch.sourceAgeDays : cmp.sourceAgeDays
+      const tgtAge = frozenMatch ? frozenMatch.targetAgeDays : cmp.targetAgeDays
+      const ageLabel = Number.isInteger(srcAge) || Number.isInteger(tgtAge)
+        ? `原稿第 ${srcAge ?? '?'} 天快照 vs 新稿第 ${tgtAge ?? '?'} 天快照`
+        : '单篇明细快照'
+      return {
+        id,
+        label: `${PRIMARY_METRIC_LABELS[id]}${isPrimary ? ' · 主要' : ' · 快照'}`,
+        before: formatSnapVal(id, before),
+        after: formatSnapVal(id, after),
+        delta: delta != null ? `${formatMetricDelta(id, delta)}（参考）` : (cmp.reason || '暂不算差值'),
+        ageLabel,
+        isPrimary,
+      }
+    })
+    .filter(Boolean)
+    .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary))
   const missInfo = missingWeekDates(progress.source, targetDetail)
   const retryDraftOptions = drafts.filter(d => d && !d.publishedAt && !d.archived && !d.matchedKey && d.id !== experiment?.draftId && d.id !== source?.draftId)
   const displaySourceWin = activeDecision?.stale && !showLiveOnStale && activeDecision.sourceWindow
@@ -418,26 +451,43 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
             <p className="ws-muted ws-small">主观察指标：{PRIMARY_METRIC_LABELS[experiment.primaryMetric] ?? experiment.primaryMetric}</p>
           ) : null}
         </div>
-        {comparisonRows.length ? <>
-          <p className="ws-muted ws-small">
-            两篇均按发表日及其后 6 个自然日比较（首七天同口径）。分享比例为分享日累计 ÷ 阅读日累计。单篇变化仅作对照参考，不直接等同于因果。
-          </p>
-          <table className="ws-ins-compare-table">
-            <thead><tr><th scope="col">指标</th><th scope="col">原稿</th><th scope="col">新稿</th><th scope="col">变化</th></tr></thead>
-            <tbody>
-              {comparisonRows.map(row => (
-                <tr key={row.id} className={row.isPrimary ? 'is-primary' : ''}>
-                  <th scope="row">{row.label}</th>
-                  <td data-label="原稿">{row.before}</td>
-                  <td data-label="新稿">{row.after}</td>
-                  <td data-label="变化">{row.delta}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {experiment.primaryMetric && !['reads7', 'shareRate'].includes(experiment.primaryMetric) ? (
-            <p className="ws-muted ws-small">主指标「{PRIMARY_METRIC_LABELS[experiment.primaryMetric]}」按单篇明细汇总口径，当前仅展示首七天阅读与分享作为背景参考；可结合正文记录作者自评。</p>
-          ) : null}
+        {comparisonRows.length || snapshotRows.length ? <>
+          {comparisonRows.length ? <>
+            <p className="ws-muted ws-small">
+              <strong>首七天同口径</strong>：两篇均按发表日及其后 6 个自然日比较。分享比例为分享日累计 ÷ 阅读日累计。单篇变化仅作对照参考，不直接等同于因果。
+            </p>
+            <table className="ws-ins-compare-table">
+              <thead><tr><th scope="col">指标（首七天同口径）</th><th scope="col">原稿</th><th scope="col">新稿</th><th scope="col">变化</th></tr></thead>
+              <tbody>
+                {comparisonRows.map(row => (
+                  <tr key={row.id} className={row.isPrimary ? 'is-primary' : ''}>
+                    <th scope="row">{row.label}</th>
+                    <td data-label="原稿">{row.before}</td>
+                    <td data-label="新稿">{row.after}</td>
+                    <td data-label="变化">{row.delta}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </> : null}
+          {snapshotRows.length ? <>
+            <p className="ws-muted ws-small">
+              <strong>单篇明细快照</strong>（非首七天切分，{snapshotRows[0].ageLabel}；两篇均满 7 天且日龄相差 ≤ 3 天才显示参考差值）：
+            </p>
+            <table className="ws-ins-compare-table">
+              <thead><tr><th scope="col">指标（单篇快照）</th><th scope="col">原稿</th><th scope="col">新稿</th><th scope="col">变化 / 口径说明</th></tr></thead>
+              <tbody>
+                {snapshotRows.map(row => (
+                  <tr key={row.id} className={row.isPrimary ? 'is-primary' : ''}>
+                    <th scope="row">{row.label}</th>
+                    <td data-label="原稿">{row.before}</td>
+                    <td data-label="新稿">{row.after}</td>
+                    <td data-label="变化">{row.delta}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </> : null}
         </> : (
           <p className="ws-muted ws-small">
             {!savedDraft

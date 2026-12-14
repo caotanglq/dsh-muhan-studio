@@ -93,3 +93,43 @@ test('G8 扩展：跨月跨年、零阅读、缺分享、缺具体日期、重�
   assert.equal(ambiguous.next, null)
   assert.equal(ambiguous.ambiguousTargets.length, 2)
 })
+
+test('G12 单篇明细快照口径对照（导出日龄核验、边界 3 天 vs 4 天、零值与停留秒数）', async () => {
+  const { snapshotDifference, compareSnapshot, formatMetricDelta } = await import('../src/review-growth/comparison.js')
+  const a = { value: 0.1134, definition: 'completion', ageDays: 9 }
+  assert.equal(snapshotDifference(a, { ...a, ageDays: 5 }).delta, null)
+  assert.equal(snapshotDifference(a, { ...a, ageDays: 15 }).delta, null)
+  // 边界：相差 3 天允许算差，相差 4 天拒绝算差
+  assert.notEqual(snapshotDifference(a, { ...a, value: 0.1402, ageDays: 12 }).delta, null)
+  assert.equal(snapshotDifference(a, { ...a, value: 0.1402, ageDays: 13 }).delta, null)
+  assert.equal(snapshotDifference(a, { ...a, definition: 'openRate', ageDays: 10 }).reason, '指标口径不一致')
+  assert.equal(snapshotDifference({ ...a, ageDays: null }, { ...a, ageDays: 10 }).reason, '缺少发表日或导出日龄')
+  const ok = snapshotDifference(a, { ...a, value: 0.1402, ageDays: 10 })
+  assert.equal((ok.delta * 100).toFixed(2), '2.68')
+  assert.equal(ok.basis, 'snapshot')
+
+  // 零值与停留秒数通过 compareSnapshot + detailExportAgeDays 核验
+  const srcDet = {
+    publishedAt: '2026-10-01',
+    window: { from: '2026-10-01', to: '2026-10-10' }, // ageDays = 9
+    metrics: [{ label: '完读率', value: 0.1134 }, { label: '平均停留时长', value: 120 }],
+    conversion: [{ label: '送达人数', value: 1000 }, { label: '公众号消息阅读人数', value: 0 }],
+    daily: [],
+  }
+  const nxtDet = {
+    publishedAt: '2026-10-10',
+    window: { from: '2026-10-10', to: '2026-10-20' }, // ageDays = 10
+    metrics: [{ label: '完读率', value: 0.1402 }, { label: '平均停留时长', value: 155 }],
+    conversion: [{ label: '送达人数', value: 1000 }, { label: '公众号消息阅读人数', value: 50 }],
+    daily: [],
+  }
+  const compCmp = compareSnapshot(srcDet, nxtDet, 'completion')
+  assert.equal(compCmp.sourceAgeDays, 9)
+  assert.equal(compCmp.targetAgeDays, 10)
+  assert.equal(formatMetricDelta('completion', compCmp.delta), '+2.68 个百分点')
+  const durCmp = compareSnapshot(srcDet, nxtDet, 'duration')
+  assert.equal(formatMetricDelta('duration', durCmp.delta), '+35 秒')
+  const openCmp = compareSnapshot(srcDet, nxtDet, 'openRate')
+  assert.equal(openCmp.before, 0)
+  assert.equal(formatMetricDelta('openRate', openCmp.delta), '+5.00 个百分点')
+})

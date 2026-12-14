@@ -1,5 +1,5 @@
 // 写作尝试统一进度状态机：今日台与复盘页共用，零 Node 依赖。
-import { resolveExperimentPair } from './comparison.js'
+import { resolveExperimentPair, SNAPSHOT_METRICS, WEEK7_METRICS } from './comparison.js'
 
 export const PROGRESS_LABELS = {
   judged: '已判断',
@@ -41,10 +41,10 @@ export function evaluateExperimentProgress({
   )
   const metric = experiment?.primaryMetric ?? null
   let comparable = false
-  if (pair.sourceWindow && pair.next && pair.ambiguousTargets.length === 0) {
-    if (!metric) comparable = true
-    else if (metric === 'reads7' || metric === 'shareRate') comparable = pair.comparisons[metric]?.delta != null
-    else comparable = false
+  if (pair.ambiguousTargets.length === 0) {
+    if (!metric) comparable = Boolean(pair.sourceWindow && pair.next)
+    else if (WEEK7_METRICS.includes(metric)) comparable = Boolean(pair.sourceWindow && pair.next && pair.comparisons[metric]?.delta != null)
+    else if (SNAPSHOT_METRICS.includes(metric)) comparable = Boolean(pair.source && pair.targetDetail && pair.comparisons[metric]?.delta != null)
   }
   const code = progressCode(experiment, published, comparable, { draftMissing })
   const status = code === 'judged'

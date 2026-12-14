@@ -384,9 +384,14 @@ export function buildInsights(state, drafts, range = 'all') {
     if (exp) {
       const pairInfo = resolveExperimentPair({ experiment: exp, details, drafts: draftsList })
       const metric = dec.primaryMetric ?? exp.primaryMetric ?? null
-      const liveCmp = metric && ['reads7', 'shareRate'].includes(metric) ? pairInfo.comparisons[metric] : null
+      const liveCmp = metric && Object.hasOwn(pairInfo.comparisons, metric) ? pairInfo.comparisons[metric] : null
       const currentPair = liveCmp && Number.isFinite(liveCmp.delta)
-        ? { before: liveCmp.before, after: liveCmp.after, delta: liveCmp.delta }
+        ? {
+          before: liveCmp.before,
+          after: liveCmp.after,
+          delta: liveCmp.delta,
+          ...(liveCmp.basis === 'snapshot' ? { sourceAgeDays: liveCmp.sourceAgeDays, targetAgeDays: liveCmp.targetAgeDays } : {}),
+        }
         : null
       const sourceWindow = pairInfo.sourceWindow
         ? { ...pairInfo.sourceWindow, dates: pairInfo.sourceCheck?.dates ?? [] }

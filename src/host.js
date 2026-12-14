@@ -2357,11 +2357,18 @@ export async function route(deps, req, res) {
             throw Object.assign(new Error('新稿明细已更新，请核对最新数字后再保存判断'), { status: 409 })
           }
           const metric = exp.primaryMetric ?? null
-          const liveCmp = metric && ['reads7', 'shareRate'].includes(metric) ? pairInfo.comparisons[metric] : null
+          const liveCmp = metric && Object.hasOwn(pairInfo.comparisons, metric) ? pairInfo.comparisons[metric] : null
           const livePair = basisMode === 'self'
             ? null
             : (liveCmp && Number.isFinite(liveCmp.delta)
-              ? { metric, basis: liveCmp.basis, before: liveCmp.before, after: liveCmp.after, delta: liveCmp.delta }
+              ? {
+                metric,
+                basis: liveCmp.basis,
+                before: liveCmp.before,
+                after: liveCmp.after,
+                delta: liveCmp.delta,
+                ...(liveCmp.basis === 'snapshot' ? { sourceAgeDays: liveCmp.sourceAgeDays, targetAgeDays: liveCmp.targetAgeDays } : {}),
+              }
               : null)
           if (basisMode === 'data' && !livePair) {
             throw Object.assign(new Error('当前主指标尚不可比，可改选作者自评或补齐数据'), { status: 409 })

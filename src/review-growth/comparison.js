@@ -1,7 +1,113 @@
-// 统一首七天窗口对照、缺日/冲突校验与来源/目标稿配对（零 Node 依赖，前后端共用）。
-import { articleWindow } from '../../client/article-score.js'
+// 统一首七天窗口对照、单篇明细快照导出日龄核验、缺日/冲突校验与来源/目标稿配对（零 Node 依赖，前后端共用）。
+import { articleWindow, diagnoseArticle } from '../../client/article-score.js'
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+const DAY_MS = 86400000
+export const SNAPSHOT_METRICS = ['completion', 'openRate', 'duration']
+export const WEEK7_METRICS = ['reads7', 'shareRate']
+
+function parseIsoDayUtc(value) {
+  if (typeof value !== 'string' || !ISO_DATE.test(value)) return null
+  const ms = Date.parse(`${value}T00:00:00Z`)
+  if (!Number.isFinite(ms)) return null
+  if (new Date(ms).toISOString().slice(0, 10) !== value) return null
+  return ms
+}
+
+export function detailExportAgeDays(detail) {
+  if (!detail || typeof detail !== 'object') return null
+  const pubMs = parseIsoDayUtc(detail.publishedAt)
+  const toMs = parseIsoDayUtc(detail.window?.to)
+  if (pubMs == null || toMs == null) return null
+  const diff = Math.round((toMs - pubMs) / DAY_MS)
+  return Number.isInteger(diff) && diff >= 0 ? diff : null
+}
+
+export function detailSnapshotMetric(detail, metric) {
+  if (!detail || typeof detail !== 'object' || !SNAPSHOT_METRICS.includes(metric)) {
+    return { value: null, definition: metric ?? null, ageDays: null }
+  }
+  const diag = diagnoseArticle({
+    metrics: Array.isArray(detail.metrics) ? detail.metrics : [],
+    conversion: Array.isArray(detail.conversion) ? detail.conversion : [],
+    daily: Array.isArray(detail.daily) ? detail.daily : [],
+  })
+  const raw = diag[metric]
+  const value = Number.isFinite(raw) && raw >= 0 ? raw : null
+  return { value, definition: metric, ageDays: detailExportAgeDays(detail) }
+}
+
+export function snapshotDifference(a, b) {
+  if (![a, b].every(x => x?.definition && Number.isFinite(x.value))) {
+    return {
+      before: Number.isFinite(a?.value) ? a.value : null,
+      after: Number.isFinite(b?.value) ? b.value : null,
+      delta: null,
+      basis: 'snapshot',
+      sourceAgeDays: Number.isInteger(a?.ageDays) ? a.ageDays : null,
+      targetAgeDays: Number.isInteger(b?.ageDays) ? b.ageDays : null,
+      reason: '缺少指标快照',
+    }
+  }
+  if (a.definition !== b.definition) {
+    return {
+      before: a.value,
+      after: b.value,
+      delta: null,
+      basis: 'snapshot',
+      sourceAgeDays: Number.isInteger(a.ageDays) ? a.ageDays : null,
+      targetAgeDays: Number.isInteger(b.ageDays) ? b.ageDays : null,
+      reason: '指标口径不一致',
+    }
+  }
+  if (![a.ageDays, b.ageDays].every(n => Number.isInteger(n) && n >= 0)) {
+    return {
+      before: a.value,
+      after: b.value,
+      delta: null,
+      basis: 'snapshot',
+      sourceAgeDays: Number.isInteger(a.ageDays) ? a.ageDays : null,
+      targetAgeDays: Number.isInteger(b.ageDays) ? b.ageDays : null,
+      reason: '缺少发表日或导出日龄',
+    }
+  }
+  if (a.ageDays < 7 || b.ageDays < 7) {
+    return {
+      before: a.value,
+      after: b.value,
+      delta: null,
+      basis: 'snapshot',
+      sourceAgeDays: a.ageDays,
+      targetAgeDays: b.ageDays,
+      reason: '明细未满发表后 7 天，暂不算差值',
+    }
+  }
+  if (Math.abs(a.ageDays - b.ageDays) > 3) {
+    return {
+      before: a.value,
+      after: b.value,
+      delta: null,
+      basis: 'snapshot',
+      sourceAgeDays: a.ageDays,
+      targetAgeDays: b.ageDays,
+      reason: '导出时机相差较大，不计算差值',
+    }
+  }
+  return {
+    before: a.value,
+    after: b.value,
+    delta: b.value - a.value,
+    basis: 'snapshot',
+    sourceAgeDays: a.ageDays,
+    targetAgeDays: b.ageDays,
+    reason: null,
+  }
+}
+
+export function compareSnapshot(a, b, metric) {
+  const res = snapshotDifference(detailSnapshotMetric(a, metric), detailSnapshotMetric(b, metric))
+  return { metric, ...res }
+}
 
 export function calendarDates(publishedAt, days = 7) {
   if (typeof publishedAt !== 'string' || !ISO_DATE.test(publishedAt)) return null
@@ -148,6 +254,9 @@ export function resolveExperimentPair({ experiment = null, draftId = experiment?
   const comparisons = {
     reads7: compareWeek(resolvedSource, targetDetail, 'reads7'),
     shareRate: compareWeek(resolvedSource, targetDetail, 'shareRate'),
+    completion: compareSnapshot(resolvedSource, targetDetail, 'completion'),
+    openRate: compareSnapshot(resolvedSource, targetDetail, 'openRate'),
+    duration: compareSnapshot(resolvedSource, targetDetail, 'duration'),
   }
 
   return {
@@ -155,8 +264,10 @@ export function resolveExperimentPair({ experiment = null, draftId = experiment?
     source: resolvedSource,
     sourceCheck,
     sourceWindow,
+    sourceAgeDays: detailExportAgeDays(resolvedSource),
     targetDetail,
     targetCheck,
+    targetAgeDays: detailExportAgeDays(targetDetail),
     next,
     ambiguousTargets,
     comparisons,

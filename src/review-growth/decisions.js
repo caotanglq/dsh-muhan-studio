@@ -63,6 +63,8 @@ export function evidenceSignature({ primaryMetric = null, pair = null, sourceWin
       before: normNum(pair.before),
       after: normNum(pair.after),
       delta: normNum(pair.delta),
+      sourceAgeDays: Number.isInteger(pair.sourceAgeDays) ? pair.sourceAgeDays : null,
+      targetAgeDays: Number.isInteger(pair.targetAgeDays) ? pair.targetAgeDays : null,
     } : null,
     sourceWindow: normWin(sourceWindow),
     targetWindow: normWin(targetWindow),
@@ -79,6 +81,10 @@ export function isDecisionStale(decision, { currentPair = null, sourceWindow = n
     if (!sameNum(decision.pair.before, currentPair.before)) return true
     if (!sameNum(decision.pair.after, currentPair.after)) return true
     if (!sameNum(decision.pair.delta, currentPair.delta)) return true
+    if (decision.pair.basis === 'snapshot') {
+      if ((decision.pair.sourceAgeDays ?? null) !== (currentPair.sourceAgeDays ?? null)) return true
+      if ((decision.pair.targetAgeDays ?? null) !== (currentPair.targetAgeDays ?? null)) return true
+    }
   }
   if (decision.sourceWindow && !sameWindow(decision.sourceWindow, sourceWindow)) return true
   if (decision.targetWindow && !sameWindow(decision.targetWindow, targetWindow)) return true

@@ -1455,3 +1455,64 @@ test('Task 11 再试继承 methodId（含旧记录首次再试）与新稿已采
   assert.equal(payload.adoptedAttempts[0].actual, '首段直接展示了对比图，并删了两段背景')
   assert.equal(payload.adoptedAttempts[0].part, '开头')
 })
+
+test('Task 12 单篇明细快照主指标（完读率）按导出日龄核验并冻结进判断快照', async () => {
+  const { route } = await import('../src/host.js')
+  const root = mkdtempSync(join(tmpdir(), 'ws-growth-t12-'))
+  const store = new Store(root)
+  const d0 = { ...createArticle({ title: '原稿' }), id: 'd12_src', publishedAt: '2026-10-01' }
+  const d1 = { ...createArticle({ title: '新稿' }), id: 'd12_nxt', publishedAt: '2026-10-10' }
+  await store.update(s => { s.articles.push(d0, d1) })
+  const deps = { ...insDeps(store), route }
+  const makeSnapXls = (title, startDate, endOffsetDays, completion) => {
+    const rows = [
+      [null, title],
+      [null, '数据概况'],
+      [null, '数据指标', '数值'],
+      [null, '完读率', String(completion)],
+      [null, '平均停留时长', 120],
+      [null, '阅读(人)', 5000],
+      [null, '阅读数据趋势明细'],
+      [null, '日期', '传播渠道', '阅读人数', '分享人数'],
+    ]
+    for (let i = 0; i <= endOffsetDays; i++) {
+      const dt = new Date(`${startDate}T00:00:00Z`)
+      dt.setUTCDate(dt.getUTCDate() + i)
+      rows.push([null, dt.toISOString().slice(0, 10), '全部', 100, 5])
+    }
+    return makeXls([{ name: '单篇', rows }])
+  }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const artSrc = view0.articles[0]
+  const artNxt = view0.articles[1]
+  await insRequest(deps, 'insights/match', { post: { key: artSrc.key, articleId: d0.id } })
+  await insRequest(deps, 'insights/match', { post: { key: artNxt.key, articleId: d1.id } })
+  // 原稿发表第 9 天快照，新稿发表第 10 天快照 -> 日龄差 1 天，均满 7 天，可比
+  await insRequest(deps, 'insights/import?name=src.xls', { raw: makeSnapXls(artSrc.title, artSrc.publishedAt, 9, 0.1134) })
+  const vBoth = await insRequest(deps, 'insights/import?name=nxt.xls', { raw: makeSnapXls(artNxt.title, artNxt.publishedAt, 10, 0.1402) })
+  const srcDet = vBoth.details.find(d => d.title === artSrc.title)
+
+  const created = await insRequest(deps, 'insights/experiment', {
+    post: { sourceKey: srcDet.key, action: '首段直接给实测图', draftId: d1.id, primaryMetric: 'completion' },
+  })
+  const exp = created.experiments[0]
+  const used = await insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: exp.id, draftId: d1.id, adoption: 'used', actual: '首屏加了对比图', expectedRevision: exp.revision } },
+  })
+  const saved = await insRequest(deps, 'insights/growth', {
+    post: { op: 'decision.save', payload: { experimentId: exp.id, result: 'repeat', reason: '完读率快照提升明显', expectedRevision: used.experiments[0].revision } },
+  })
+  const dec = saved.reviewDecisions[saved.experiments[0].activeDecisionId]
+  assert.equal(dec.basis, 'data')
+  assert.equal(dec.pair.basis, 'snapshot')
+  assert.equal(dec.pair.sourceAgeDays, 9)
+  assert.equal(dec.pair.targetAgeDays, 10)
+  assert.equal((dec.pair.delta * 100).toFixed(2), '2.68')
+  assert.equal(dec.stale, false)
+
+  // 重导一份第 16 天快照（日龄相差 > 3 天，变为不可比）-> 冻结快照标 stale=true 但原冻结值保留
+  await insRequest(deps, 'insights/import?name=nxt-late.xls', { raw: makeSnapXls(artNxt.title, artNxt.publishedAt, 16, 0.1402) })
+  const afterLate = await insRequest(deps, 'insights/data')
+  assert.equal(afterLate.reviewDecisions[dec.id].stale, true)
+  assert.equal(afterLate.reviewDecisions[dec.id].pair.targetAgeDays, 10)
+})
