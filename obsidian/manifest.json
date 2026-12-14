@@ -1,6 +1,6 @@
 {
   "id": "wechat-studio",
-  "name": "WeChat Studio (公众号成稿台)",
+  "name": "WeChat Studio",
   "version": "0.0.0",
   "minAppVersion": "1.11.4",
   "description": "Format notes for WeChat Official Account with 15 editorial styles, live preview, rich-text copy, and draft box push.",

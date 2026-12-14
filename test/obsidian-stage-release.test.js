@@ -39,6 +39,8 @@ test('stageObsidianRelease 产出精简自包含仓库，可独立构建出逐�
     assert.equal(manifest.version, '0.4.15')
     assert.equal(manifest.id, 'wechat-studio')
     assert.equal(manifest.isDesktopOnly, true)
+    assert.match(manifest.name, /^[A-Za-z0-9 ()+-]+$/, 'name must use Basic Latin characters only')
+    assert.doesNotMatch(manifest.name, /\b(obsidian|plugin)\b/i)
     assert.ok(manifest.description.endsWith('.'), 'description must end with an ASCII period')
     assert.ok(manifest.description.length <= 250, 'description must be <= 250 chars')
     assert.doesNotMatch(manifest.description, /^This is a plugin/i)
