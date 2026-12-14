@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -1154,5 +1154,146 @@ test('Final Fix Wave (3 & 4): restoreSnapshot resets stale Base even when publis
   assert.equal(rawCfg.encryptSecrets, false)
   assert.equal(rawCfg.r2.secretAccessKey, 'sk-sym-1')
   assert.equal(rawCfg.gdrive.refreshToken, 'gd-rt-1')
+})
+
+test('cloud sync pull-overwrite cleans local .bak sidecars so deleting synced articles removes attachments cleanly', async t => {
+  const mem = createMemoryBackend('mem:m2-bak-pull-overwrite')
+  const hostB = setupHost(t, { hostLabel: 'dsh', createCloudBackend: () => mem })
+  const hostA = setupHost(t, { hostLabel: 'dsh', createCloudBackend: () => mem })
+  await configureR2(hostB.request, { bucket: 'bak-pull' })
+  await configureR2(hostA.request, { bucket: 'bak-pull' })
+
+  const coverId = '11111111-1111-4111-8111-111111111111'
+  const diagramId = '22222222-2222-4222-8222-222222222222'
+  mkdirSync(join(hostB.root, 'covers'), { recursive: true })
+  mkdirSync(join(hostB.root, 'inline-images'), { recursive: true })
+  writeFileSync(join(hostB.root, 'covers', `${coverId}.png`), Buffer.from('cover-bytes'))
+  writeFileSync(join(hostB.root, 'inline-images', `${diagramId}.png`), Buffer.from('diagram-bytes'))
+
+  const cloudArt = createArticle({ id: 'art_cloud', markdown: '# 云端归档稿\n\n带封面和插图。' })
+  cloudArt.archivedAt = new Date().toISOString()
+  cloudArt.cover = { id: coverId, format: 'png' }
+  cloudArt.coverRuns = [{ id: 'run-1', format: 'png', status: 'succeeded', images: [{ id: coverId }] }]
+  cloudArt.inlineDiagrams = [{ id: 'diag-1', assetId: diagramId, format: 'png', status: 'generated' }]
+  await hostB.store.update(s => {
+    s.articles.push(cloudArt)
+    s.currentId = cloudArt.id
+  })
+  const pushB = await hostB.request('cloud/sync', { body: {} })
+  assert.equal(pushB.status, 200)
+  assert.equal(pushB.body.status, 'synced')
+
+  // Host A has local old article + prep.json written twice (producing .bak files), plus a pre-existing orphan .bak
+  const oldArt = createArticle({ id: 'art_local_old', markdown: '# 本地旧稿\n\n第一版。' })
+  await hostA.store.update(s => {
+    s.articles.push(oldArt)
+    s.currentId = oldArt.id
+  })
+  await hostA.store.update(s => {
+    s.articles[0].title = '本地旧稿 v2'
+    s.articles[0].history.push({ at: new Date().toISOString(), label: '改一版', blocks: s.articles[0].blocks })
+  })
+  await hostA.prepStore.update(p => { p.notes.push({ id: 'n1', text: 'note 1', createdAt: new Date().toISOString() }) })
+  await hostA.prepStore.update(p => { p.notes.push({ id: 'n2', text: 'note 2', createdAt: new Date().toISOString() }) })
+  mkdirSync(join(hostA.root, 'articles', 'art_orphan_bak'), { recursive: true })
+  writeFileSync(join(hostA.root, 'articles', 'art_orphan_bak', 'article.json.bak'), JSON.stringify({ id: 'art_orphan_bak', title: '幽灵稿', blocks: [] }))
+
+  assert.equal(existsSync(join(hostA.root, 'prep.json.bak')), true)
+  assert.equal(existsSync(join(hostA.root, 'articles', 'art_local_old', 'article.json.bak')), true)
+  assert.equal(existsSync(join(hostA.root, 'articles', 'art_local_old', 'history.json.bak')), true)
+
+  // First sync on Host A with pull-overwrite
+  const syncA = await hostA.request('cloud/sync', { body: { firstSyncStrategy: 'pull-overwrite' } })
+  assert.equal(syncA.status, 200)
+  assert.equal(syncA.body.status, 'synced')
+
+  // Stale .bak sidecars and old article dirs must be gone
+  assert.equal(existsSync(join(hostA.root, 'prep.json.bak')), false)
+  assert.equal(existsSync(join(hostA.root, 'articles', 'art_local_old')), false)
+  assert.equal(existsSync(join(hostA.root, 'articles', 'art_orphan_bak')), false)
+
+  const stateA = await hostA.request('state')
+  assert.equal(stateA.status, 200)
+  assert.deepEqual(stateA.body.storageProblems, [])
+  assert.deepEqual(stateA.body.articles.map(a => a.id), ['art_cloud'])
+
+  // Deleting the synced archived article on Host A must remove both attachments with no warning
+  const delA = await hostA.request('articles/delete', { body: { id: 'art_cloud' } })
+  assert.equal(delA.status, 200)
+  assert.deepEqual(delA.body.assetCleanup, { ok: true, failedCount: 0, pendingCount: 0 })
+  assert.equal(delA.body.warnings, undefined)
+  assert.equal(existsSync(join(hostA.root, 'covers', `${coverId}.png`)), false)
+  assert.equal(existsSync(join(hostA.root, 'inline-images', `${diagramId}.png`)), false)
+})
+
+test('three-way cloud sync deletes .bak sidecars with deleted articles and storage-problem delete warning explains cause', async t => {
+  const mem = createMemoryBackend('mem:m2-bak-three-way')
+  const hostB = setupHost(t, { hostLabel: 'dsh', createCloudBackend: () => mem })
+  const hostA = setupHost(t, { hostLabel: 'dsh', createCloudBackend: () => mem })
+  await configureR2(hostB.request, { bucket: 'bak-3way' })
+  await configureR2(hostA.request, { bucket: 'bak-3way' })
+
+  const art1 = createArticle({ id: 'art_del_me', markdown: '# 待删稿\n\n内容。' })
+  art1.archivedAt = new Date().toISOString()
+  const art2 = createArticle({ id: 'art_keep', markdown: '# 保留稿\n\n内容。' })
+  art2.archivedAt = new Date().toISOString()
+  const coverId = '33333333-3333-4333-8333-333333333333'
+  mkdirSync(join(hostB.root, 'covers'), { recursive: true })
+  writeFileSync(join(hostB.root, 'covers', `${coverId}.png`), Buffer.from('keep-cover'))
+  art2.cover = { id: coverId, format: 'png' }
+  art2.coverRuns = [{ id: 'run-k', format: 'png', status: 'succeeded', images: [{ id: coverId }] }]
+
+  await hostB.store.update(s => {
+    s.articles.push(art1, art2)
+    s.currentId = art2.id
+  })
+  await hostB.request('cloud/sync', { body: {} })
+  await hostA.request('cloud/sync', { body: { firstSyncStrategy: 'pull-overwrite' } })
+
+  // Touch art_del_me on Host A so local .bak sidecars exist, then sync it up
+  await hostA.store.update(s => {
+    const target = s.articles.find(a => a.id === 'art_del_me')
+    target.title = '待删稿 v2'
+    target.history.push({ at: new Date().toISOString(), label: 'h1', blocks: target.blocks })
+    target.xhsRuns = [{ id: 'xr1', styleId: 'alpine', payload: { title: 't1', cards: [] } }]
+  })
+  await hostA.store.update(s => {
+    const target = s.articles.find(a => a.id === 'art_del_me')
+    target.title = '待删稿 v3'
+    target.history.push({ at: new Date().toISOString(), label: 'h2', blocks: target.blocks })
+    target.xhsRuns = [{ id: 'xr2', styleId: 'alpine', payload: { title: 't2', cards: [] } }]
+  })
+  assert.equal(existsSync(join(hostA.root, 'articles', 'art_del_me', 'article.json.bak')), true)
+  assert.equal(existsSync(join(hostA.root, 'articles', 'art_del_me', 'history.json.bak')), true)
+  assert.equal(existsSync(join(hostA.root, 'articles', 'art_del_me', 'xhs-runs.json.bak')), true)
+
+  await hostA.request('cloud/sync', { body: {} })
+  await hostB.request('cloud/sync', { body: {} })
+
+  // Host B deletes art_del_me and syncs
+  const delB = await hostB.request('articles/delete', { body: { id: 'art_del_me' } })
+  assert.equal(delB.status, 200)
+  await hostB.request('cloud/sync', { body: {} })
+
+  // Host A pulls deletion -> .bak sidecars & directory must be cleaned, no resurrection, no storageProblems
+  const pullA = await hostA.request('cloud/sync', { body: {} })
+  assert.equal(pullA.status, 200)
+  assert.equal(existsSync(join(hostA.root, 'articles', 'art_del_me')), false)
+  const stateA = await hostA.request('state')
+  assert.deepEqual(stateA.body.storageProblems, [])
+  assert.deepEqual(stateA.body.articles.map(a => a.id), ['art_keep'])
+
+  // When a genuine storage problem exists, deleting an article surfaces the real reason instead of blaming permissions
+  mkdirSync(join(hostA.root, 'articles', 'art_broken'), { recursive: true })
+  writeFileSync(join(hostA.root, 'articles', 'art_broken', 'article.json'), '{broken json')
+  hostA.store.reset()
+  const delBlocked = await hostA.request('articles/delete', { body: { id: 'art_keep' } })
+  assert.equal(delBlocked.status, 200)
+  assert.equal(delBlocked.body.assetCleanup.ok, false)
+  assert.equal(delBlocked.body.assetCleanup.failedCount, 1)
+  assert.match(delBlocked.body.warnings?.[0] ?? '', /稿件已删除.*工作区存在异常备份或损坏记录.*暂停清理 1 个附件文件/)
+  const retryBlocked = await hostA.request('assets/cleanup', { body: {} })
+  assert.equal(retryBlocked.status, 200)
+  assert.match(retryBlocked.body.warnings?.[0] ?? '', /工作区存在异常备份或损坏记录.*暂停清理 1 个残留附件/)
 })
 

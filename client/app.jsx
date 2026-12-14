@@ -5368,7 +5368,11 @@ function DraftHome({ data }) {
           </div>
           {data.pendingAssetCleanupCount > 0 ? (
             <div className="ws-dh-cleanup-banner" role="status">
-              <span>有 {data.pendingAssetCleanupCount} 个已删稿件的附件文件此前未能清理，可检查权限后重试。</span>
+              <span>
+                {data.storageProblems?.length
+                  ? `工作区存在异常备份或损坏记录（${data.storageProblems[0]}），已暂停清理 ${data.pendingAssetCleanupCount} 个已删稿件附件。`
+                  : `有 ${data.pendingAssetCleanupCount} 个已删稿件的附件文件此前未能清理，可检查权限后重试。`}
+              </span>
               <button type="button" className="ws-btn" disabled={Boolean(pending)} onClick={() => void handleRetryCleanup()}>
                 {pending === 'assets/cleanup' ? '正在清理…' : '重试清理'}
               </button>

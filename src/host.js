@@ -301,7 +301,7 @@ async function cleanupUnreferencedPrepAssets(store, prepStore, candidateImages) 
     const target = resolve(dir, key)
     if (!target.startsWith(dir + sep)) continue
     try {
-      await rm(target, { force: true })
+      await rm(target, { force: true, maxRetries: 5, retryDelay: 30 })
     } catch {
       failed.push({ assetId, ext })
     }
@@ -535,8 +535,15 @@ function mergePendingAssets(existing, additions) {
 async function flushPendingAssetCleanup(store, prepStore) {
   const state = await store.read()
   const queue = mergePendingAssets(state.pendingAssetCleanup)
-  if (!queue.length) return { ok: true, remaining: [] }
-  if (store.problems.length) return { ok: false, remaining: queue }
+  if (!queue.length) return { ok: true, remaining: [], blockedByStorageProblems: false, storageProblems: [] }
+  if (store.problems.length) {
+    return {
+      ok: false,
+      remaining: queue,
+      blockedByStorageProblems: true,
+      storageProblems: store.problems.map(p => p.message),
+    }
+  }
 
   const remainingCoverKeys = new Set(
     state.articles.flatMap(a => coverAssetEntries(a).map(item => `${item.id}.${item.format}`)),
@@ -584,7 +591,9 @@ async function flushPendingAssetCleanup(store, prepStore) {
     return next
   })
 
-  return { ok: remaining.length === 0, remaining }
+  const storageProblems = [...store.problems, ...(prepStore?.problems ?? [])].map(p => p.message)
+  const blockedByStorageProblems = Boolean(prepToRemove.length && prepStore?.problems?.length)
+  return { ok: remaining.length === 0, remaining, blockedByStorageProblems, storageProblems }
 }
 
 function xhsJobMap(store) {
@@ -1511,8 +1520,14 @@ export async function route(deps, req, res) {
         const out = await restoreWorkspaceBackup(zip, {
           vfs, allowSecrets: url.searchParams.get('secrets') === '1', isBusy: () => hasAnyActiveJobLeaseSync(store.root),
         })
-        store.cache = null
-        prepStore.cache = null
+        if (typeof store.reset === 'function') store.reset()
+        else store.cache = null
+        if (typeof prepStore.reset === 'function') prepStore.reset()
+        else prepStore.cache = null
+        if (deps.insightsStore) {
+          if (typeof deps.insightsStore.reset === 'function') deps.insightsStore.reset()
+          else deps.insightsStore.cache = null
+        }
         return json(res, 200, out)
       }
     } catch (err) {
@@ -1566,9 +1581,14 @@ export async function route(deps, req, res) {
           await disposeDesktopGDriveOAuth().catch(() => {})
         },
         onRestored: () => {
-          store.cache = null
-          prepStore.cache = null
-          if (deps.insightsStore) deps.insightsStore.cache = null
+          if (typeof store.reset === 'function') store.reset()
+          else store.cache = null
+          if (typeof prepStore.reset === 'function') prepStore.reset()
+          else prepStore.cache = null
+          if (deps.insightsStore) {
+            if (typeof deps.insightsStore.reset === 'function') deps.insightsStore.reset()
+            else deps.insightsStore.cache = null
+          }
         },
       })
       if (get && cloudPath === 'config') {
@@ -2674,20 +2694,30 @@ export async function route(deps, req, res) {
       const failedCount = flush.remaining.filter(item => queuedKeys.has(pendingAssetKey(item))).length
       const snapshot = await snap()
       const assetCleanup = { ok: failedCount === 0, failedCount, pendingCount: flush.remaining.length }
+      const deleteWarning = failedCount > 0
+        ? (flush.blockedByStorageProblems
+          ? `稿件已删除，但工作区存在异常备份或损坏记录，已暂停清理 ${failedCount} 个附件文件${flush.storageProblems?.[0] ? `（${flush.storageProblems[0]}）` : ''}，已记录以便稍后重试。`
+          : `稿件已删除，但有 ${failedCount} 个附件文件未能清理，已记录以便稍后重试。`)
+        : null
       return json(res, 200, {
         ...snapshot,
         assetCleanup,
-        ...(failedCount > 0 ? { warnings: [`稿件已删除，但有 ${failedCount} 个附件文件未能清理，已记录以便稍后重试。`] } : {}),
+        ...(deleteWarning ? { warnings: [deleteWarning] } : {}),
       })
     }
     case 'assets/cleanup': {
       const flush = await flushPendingAssetCleanup(store, prepStore)
       const snapshot = await snap()
       const remainingCount = flush.remaining.length
+      const cleanupWarning = remainingCount > 0
+        ? (flush.blockedByStorageProblems
+          ? `工作区存在异常备份或损坏记录，已暂停清理 ${remainingCount} 个残留附件${flush.storageProblems?.[0] ? `（${flush.storageProblems[0]}）` : ''}，请先处理异常文件后再重试。`
+          : `仍有 ${remainingCount} 个残留附件未能清理，请检查目录权限后再重试。`)
+        : null
       return json(res, 200, {
         ...snapshot,
         assetCleanup: { ok: remainingCount === 0, remainingCount, pendingCount: remainingCount },
-        ...(remainingCount > 0 ? { warnings: [`仍有 ${remainingCount} 个残留附件未能清理，请检查目录权限后再重试。`] } : {}),
+        ...(cleanupWarning ? { warnings: [cleanupWarning] } : {}),
       })
     }
     case 'chat': {

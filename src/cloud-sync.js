@@ -213,6 +213,25 @@ async function cleanupEmptyParents(targetVfs, absPath) {
   }
 }
 
+async function removeJsonBackupSidecar(targetVfs, relPath) {
+  if (!relPath.endsWith('.json')) return
+  await targetVfs.rm(`${WS}/${relPath}.bak`, { force: true }).catch(() => {})
+}
+
+async function cleanupStaleJsonBackups(targetVfs, { targetFiles, tombstones = {}, sweepAllMissing = false }) {
+  const allFiles = await targetVfs.listFiles(WS).catch(() => [])
+  for (const absPath of allFiles) {
+    if (!absPath.startsWith(`${WS}/`) || !absPath.endsWith('.json.bak')) continue
+    const relBak = absPath.slice(WS.length + 1)
+    if (isHostLocal(relBak)) continue
+    const mainRel = relBak.slice(0, -4)
+    if (Object.hasOwn(targetFiles, mainRel)) continue
+    if (!sweepAllMissing && !Object.hasOwn(tombstones, mainRel)) continue
+    await targetVfs.rm(absPath, { force: true }).catch(() => {})
+    await cleanupEmptyParents(targetVfs, absPath)
+  }
+}
+
 function isMissingCloudError(err) {
   return err?.code === CLOUD_ERROR_CODES.MISSING_REMOTE_BLOB || err?.status === 404
 }
@@ -704,6 +723,8 @@ async function stageConflictsAndMerged({
 async function applyLocalFileWritesAndDeletes({
   txVfs,
   targetFiles,
+  targetTombstones = {},
+  sweepMissingJsonBackups = false,
   pullMap,
   pushSet,
   mergedJson,
@@ -741,15 +762,19 @@ async function applyLocalFileWritesAndDeletes({
       } else {
         await writeVfsBytes(txVfs, `${WS}/${op.path}`, blobBytes)
       }
+      await removeJsonBackupSidecar(txVfs, op.path)
     } else if (op.type === 'merged') {
       const blobBytes = toBytes(await txVfs.readFile(`${STAGING_BLOBS_DIR}/${op.sha256}`))
       await writeVfsBytes(txVfs, `${WS}/${op.path}`, blobBytes)
+      await removeJsonBackupSidecar(txVfs, op.path)
     } else if (op.type === 'conflict') {
       const conflictBytes = toBytes(await txVfs.readFile(op.stagedPath))
       await writeVfsBytes(txVfs, `${WS}/${op.path}`, conflictBytes)
+      await removeJsonBackupSidecar(txVfs, op.path)
     } else if (op.type === 'delete') {
       const absPath = `${WS}/${op.path}`
       await txVfs.rm(absPath, { force: true })
+      await removeJsonBackupSidecar(txVfs, op.path)
       await cleanupEmptyParents(txVfs, absPath)
     }
 
@@ -757,6 +782,11 @@ async function applyLocalFileWritesAndDeletes({
       await onStage?.('mid_applying_local', { applied: i + 1, total: ops.length, txVfs })
     }
   }
+  await cleanupStaleJsonBackups(txVfs, {
+    targetFiles,
+    tombstones: targetTombstones,
+    sweepAllMissing: sweepMissingJsonBackups,
+  })
   // Sibling desktop Store instances cache on fileSig(index.json); rewrite index.json if article files mutated without updating index.json.
   const touchedArticle = ops.some(op => op.path.startsWith('articles/'))
   const wroteIndex = ops.some(op => op.path === 'index.json' && op.type !== 'delete')
@@ -1242,6 +1272,8 @@ async function executeSyncRound({
     await applyLocalFileWritesAndDeletes({
       txVfs,
       targetFiles: targetManifest.files,
+      targetTombstones: targetManifest.tombstones ?? {},
+      sweepMissingJsonBackups: effectiveStrategy === 'pull-overwrite',
       pullMap,
       pushSet,
       mergedJson: plan.mergedJson,
@@ -1606,12 +1638,14 @@ export async function recoverSyncJournal({
             if (deepEqual(localObj, expectedApplied)) continue
             if (preMeta && lMeta && lMeta.sha256 === preMeta.sha256) {
               await writeVfsJson(txVfs, `${WS}/settings.json`, expectedApplied)
+              await removeJsonBackupSidecar(txVfs, rel)
             } else {
               hasPostCrashEdits = true
             }
           } else {
             if (!preMeta) {
               await writeVfsJson(txVfs, `${WS}/settings.json`, stripSecrets(targetObj))
+              await removeJsonBackupSidecar(txVfs, rel)
             } else {
               hasPostCrashEdits = true
             }
@@ -1623,6 +1657,7 @@ export async function recoverSyncJournal({
         if ((lMeta?.sha256 ?? null) === (preMeta?.sha256 ?? null)) {
           const bytes = await readStagedBlobVerified(txVfs, tMeta.sha256, rel)
           await writeVfsBytes(txVfs, `${WS}/${rel}`, bytes)
+          await removeJsonBackupSidecar(txVfs, rel)
           if (rel === 'index.json') wroteIndex = true
           if (rel.startsWith('articles/')) touchedArticle = true
         } else {
@@ -1638,12 +1673,19 @@ export async function recoverSyncJournal({
         if (lMeta.sha256 === preMeta.sha256) {
           const absPath = `${WS}/${rel}`
           await txVfs.rm(absPath, { force: true })
+          await removeJsonBackupSidecar(txVfs, rel)
           await cleanupEmptyParents(txVfs, absPath)
           if (rel.startsWith('articles/')) touchedArticle = true
         } else {
           hasPostCrashEdits = true
         }
       }
+
+      await cleanupStaleJsonBackups(txVfs, {
+        targetFiles: targetManifest.files,
+        tombstones: targetManifest.tombstones ?? {},
+        sweepAllMissing: false,
+      })
 
       const articleMutatedInJournal = Object.entries(targetManifest.files).some(([rel, tMeta]) => (
         rel.startsWith('articles/') && preApply[rel]?.sha256 !== tMeta.sha256

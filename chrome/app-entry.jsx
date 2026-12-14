@@ -110,7 +110,7 @@ async function boot() {
     },
     onDisconnectGDrive: config => disconnectChromeGDrive({ config }),
     onRestored: async () => {
-      engine.invalidateCaches()
+      engine.invalidateCaches({ restored: true })
       await engine.ctx.refresh()
     },
   })
@@ -145,7 +145,7 @@ async function boot() {
       restoring += 1
       try {
         const out = await restoreWorkspaceBackup(await bytesOf(file), { vfs, providerStore, allowSecrets, isBusy: () => hasAnyActiveJobLeaseSync('/workspace') }) // broadcasts to other windows
-        engine.invalidateCaches()
+        engine.invalidateCaches({ restored: true })
         await engine.ctx.refresh()
         return out
       } finally {
@@ -187,7 +187,7 @@ async function boot() {
     clearTimeout(syncTimer)
     syncTimer = setTimeout(() => void refresh(), 150)
   }
-  vfs.subscribeChanges(() => { engine.invalidateCaches(); syncSoon() })
+  vfs.subscribeChanges(detail => { engine.invalidateCaches(detail); syncSoon() })
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.ws_llm_providers_v1) void engine.ctx.refresh().then(syncSoon, () => {})
   })

@@ -91,8 +91,12 @@ export function createChromeEngine({ vfs, providerStore, fetchImpl, permsApi, tr
   const handler = createHandler(ctx, { store, prepStore, fetchImpl: chromeFetch, hostLabel: 'chrome' })
   const started = markInterruptedJobs(store).catch(() => {})
 
-  const invalidateCaches = () => {
-    for (const s of [store, prepStore]) s.cache = null
+  const invalidateCaches = detail => {
+    const fullReset = Boolean(detail?.restored || detail?.synced || detail?.reset)
+    for (const s of [store, prepStore]) {
+      if (fullReset) s.reset()
+      else s.cache = null
+    }
   }
   vfs?.subscribeChanges?.(invalidateCaches)
 
