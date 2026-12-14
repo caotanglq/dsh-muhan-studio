@@ -56,7 +56,7 @@ import { newAttemptFields, normalizePrimaryMetric, recordUse, REVIEW_PARTS } fro
 import { resolveExperimentPair } from './review-growth/comparison.js'
 import { decisionSnapshot, evidenceSignature } from './review-growth/decisions.js'
 import { EVIDENCE_SIDES } from './review-growth/evidence.js'
-import { dismissalKey, normalizePrincipleInput } from './review-growth/principles.js'
+import { dismissalKey, normalizePrincipleInput, renderPrincipleBlock } from './review-growth/principles.js'
 import { normalizeReviewTopic, REFERENCE_STATES, referenceKey } from './review-growth/references.js'
 import { applyRule, buildInsights, enrichRows, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
@@ -107,7 +107,19 @@ import { contentImageUrls, latestCover, pushWechatDraft, verifyCredentials } fro
 import { coverSquareFocusOf, normalizeCoverSquareFocus } from './wechat-meta.js'
 import { MAX_DIGEST, sliceUtf16Safe } from './wechat-meta.js'
 import { normalizeStyleProfile } from './writing-style-shared.js'
-import { analyzeWritingStyle, applyWritingStyle, previewWritingStyle, readStyleState, renderHeadlineSkill, renderWriterSkill, restoreDefaultStyle } from './writing-style.js'
+import {
+  analyzeWritingStyle,
+  applyPrincipleSkill,
+  applyWritingStyle,
+  previewPrincipleSkill,
+  previewWritingStyle,
+  readAppliedPrinciplesMap,
+  readStyleState,
+  renderHeadlineSkill,
+  renderWriterSkill,
+  restoreDefaultStyle,
+  withdrawPrincipleSkill,
+} from './writing-style.js'
 
 const MAX_JSON = 4_000_000
 const MAX_ANALYZE_JSON = 10_000_000
@@ -189,8 +201,16 @@ async function applyDraftTopicBackfills(store, backfills) {
 
 async function insightsView(deps, range = 'all') {
   await ensureMigratedLessons(deps)
-  const [insights, state] = await Promise.all([deps.insightsStore.read(), deps.store.read()])
-  return buildInsights(insights, state.articles, ['7', '30', 'all'].includes(range) ? range : 'all')
+  const [insights, state, appliedPrincipleSkills] = await Promise.all([
+    deps.insightsStore.read(),
+    deps.store.read(),
+    readAppliedPrinciplesMap(join(deps.store.root, 'skills')),
+  ])
+  return {
+    ...buildInsights(insights, state.articles, ['7', '30', 'all'].includes(range) ? range : 'all'),
+    appliedPrincipleSkills,
+    supportsManagedSkills: deps.supportsManagedSkills !== false,
+  }
 }
 
 const prepStores = new WeakMap()
@@ -1410,9 +1430,12 @@ function view(article, pipeline, store, inlineStyles = [], inlineStyleWarnings =
 
 async function renderStylePreviewMarkdown(storeRoot, profile) {
   if (!profile) return null
-  const existingHeadline = await readFile(join(storeRoot, 'skills', 'headline.md'), 'utf8').catch(() => '')
+  const [existingWriter, existingHeadline] = await Promise.all([
+    readFile(join(storeRoot, 'skills', 'writer.md'), 'utf8').catch(() => ''),
+    readFile(join(storeRoot, 'skills', 'headline.md'), 'utf8').catch(() => ''),
+  ])
   return {
-    writer: renderWriterSkill(profile),
+    writer: renderWriterSkill(profile, existingWriter),
     headline: renderHeadlineSkill(profile, existingHeadline),
   }
 }
@@ -3951,8 +3974,99 @@ export async function route(deps, req, res) {
     }
     case 'insights/rule-apply': {
       const [insights, state] = await Promise.all([deps.insightsStore.read(), store.read()])
-      const result = await applyRule(insights, state.articles, String(body.ruleId ?? ''), join(store.root, 'skills'), body.range)
-      return json(res, 200, result)
+      try {
+        const result = await applyRule(
+          insights,
+          state.articles,
+          String(body.ruleId ?? ''),
+          join(store.root, 'skills'),
+          body.range,
+          { expectedHash: body.expectedHash, confirmed: body.confirmed },
+        )
+        return json(res, 200, result)
+      } catch (err) {
+        if (err?.status === 409 && err?.preview) {
+          return json(res, 409, { error: err.message, code: err.code || 'SKILL_HASH_CONFLICT', preview: err.preview })
+        }
+        throw err
+      }
+    }
+    case 'insights/principle-skill-preview': {
+      const principleId = typeof body?.principleId === 'string' ? body.principleId.trim() : ''
+      const target = typeof body?.target === 'string' && body.target.trim() ? body.target.trim() : 'writer'
+      const mode = body?.mode === 'withdraw' ? 'withdraw' : 'apply'
+      if (!principleId) return json(res, 400, { error: '缺少准则标识' })
+      const insights = await deps.insightsStore.read()
+      const dict = insights?.writingPrinciples && typeof insights.writingPrinciples === 'object' ? insights.writingPrinciples : {}
+      const principle = Object.hasOwn(dict, principleId) ? dict[principleId] : null
+      if (mode === 'apply' && !principle) return json(res, 404, { error: '找不到这条个人准则' })
+      if (deps.supportsManagedSkills === false) {
+        return json(res, 200, {
+          managedSupported: false,
+          mode,
+          principleId,
+          target,
+          copyText: principle ? renderPrincipleBlock(principle) : '',
+          reason: '当前端不支持直接托管写入本地技能文件，请复制准则文本手动贴入，或继续使用稿面侧栏提醒。',
+        })
+      }
+      const preview = await previewPrincipleSkill(join(store.root, 'skills'), principle ?? { id: principleId }, { target, mode })
+      return json(res, 200, { managedSupported: true, ...preview })
+    }
+    case 'insights/principle-skill-apply': {
+      if (deps.supportsManagedSkills === false) {
+        return json(res, 400, { error: '当前端不支持托管写入本地技能文件，请复制准则文本或使用稿面提醒。' })
+      }
+      const principleId = typeof body?.principleId === 'string' ? body.principleId.trim() : ''
+      const target = typeof body?.target === 'string' && body.target.trim() ? body.target.trim() : 'writer'
+      if (!principleId) return json(res, 400, { error: '缺少准则标识' })
+      const insights = await deps.insightsStore.read()
+      const dict = insights?.writingPrinciples && typeof insights.writingPrinciples === 'object' ? insights.writingPrinciples : {}
+      if (!Object.hasOwn(dict, principleId)) return json(res, 404, { error: '找不到这条个人准则' })
+      const principle = dict[principleId]
+      try {
+        const result = await applyPrincipleSkill(join(store.root, 'skills'), principle, {
+          target,
+          expectedHash: body?.expectedHash,
+          confirmed: body?.confirmed === true,
+        })
+        return json(res, 200, {
+          ...result,
+          appliedPrincipleSkills: await readAppliedPrinciplesMap(join(store.root, 'skills')),
+        })
+      } catch (err) {
+        if (err?.status === 409 && err?.preview) {
+          return json(res, 409, { error: err.message, code: err.code || 'SKILL_HASH_CONFLICT', preview: err.preview })
+        }
+        throw err
+      }
+    }
+    case 'insights/principle-skill-withdraw': {
+      if (deps.supportsManagedSkills === false) {
+        return json(res, 400, { error: '当前端不支持托管写入本地技能文件。' })
+      }
+      const principleId = typeof body?.principleId === 'string' ? body.principleId.trim() : ''
+      const target = typeof body?.target === 'string' && body.target.trim() ? body.target.trim() : 'writer'
+      if (!principleId) return json(res, 400, { error: '缺少准则标识' })
+      const insights = await deps.insightsStore.read()
+      const dict = insights?.writingPrinciples && typeof insights.writingPrinciples === 'object' ? insights.writingPrinciples : {}
+      const principle = Object.hasOwn(dict, principleId) ? dict[principleId] : { id: principleId }
+      try {
+        const result = await withdrawPrincipleSkill(join(store.root, 'skills'), principle, {
+          target,
+          expectedHash: body?.expectedHash,
+          confirmed: body?.confirmed === true,
+        })
+        return json(res, 200, {
+          ...result,
+          appliedPrincipleSkills: await readAppliedPrinciplesMap(join(store.root, 'skills')),
+        })
+      } catch (err) {
+        if (err?.status === 409 && err?.preview) {
+          return json(res, 409, { error: err.message, code: err.code || 'SKILL_HASH_CONFLICT', preview: err.preview })
+        }
+        throw err
+      }
     }
     case 'style/analyze': {
       const [state, settings] = await Promise.all([store.read(), readSettings(store.root)])

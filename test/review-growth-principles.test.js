@@ -14,3 +14,47 @@ test('G16 可暂停的个人准则', async () => {
   assert.throws(() => normalizePrincipleInput({ name: '好开头', scope: '', action: '先给结果' }))
   assert.equal(normalizePrincipleInput({ name: ' 成果前置 ', scope: ' 工具  实测 ', action: ' 前两段放截图 ' }).scope, '工具 实测')
 })
+
+test('G18 独立评审 B · 长期指令差异与撤回', async () => {
+  const {
+    canApply,
+    upsertPrincipleBlock,
+    removePrincipleBlock,
+    listAppliedPrincipleIds,
+    extractPrinciplesSection,
+  } = await import('../src/review-growth/principles.js')
+  assert.equal(canApply('old', 'new', true), false)
+  assert.equal(canApply('same', 'same', false), false)
+  assert.equal(canApply('same', 'same', true), true)
+
+  const base = '# 作者手写规则\n\n## 我的固定习惯\n\n- 保持短段落\n\n## 数据复盘规则\n\n- 标题套路：C 高于 A。\n'
+  const p1 = { id: 'pri_1', name: '成果前置', scope: '工具实测', action: '前两段先展示成果', exception: '涉及账号安全先讲风险', revision: 1 }
+  const p2 = { id: 'pri_2', name: '数字落地', scope: '教程', action: '结论后跟实测数字', exception: '', revision: 0 }
+
+  const with1 = upsertPrincipleBlock(base, p1)
+  assert.deepEqual(listAppliedPrincipleIds(with1), ['pri_1'])
+  assert.match(with1, /## 我的固定习惯/)
+  assert.match(with1, /## 数据复盘规则/)
+
+  // 二次更新同一 ID 只更新唯一托管段，不重复追加
+  const with1Updated = upsertPrincipleBlock(with1, { ...p1, action: '首屏就给最终截图', revision: 2 })
+  assert.deepEqual(listAppliedPrincipleIds(with1Updated), ['pri_1'])
+  assert.match(with1Updated, /首屏就给最终截图/)
+  assert.match(with1Updated, /准则版本：v2/)
+
+  const withBoth = upsertPrincipleBlock(with1Updated, p2)
+  assert.deepEqual(listAppliedPrincipleIds(withBoth), ['pri_1', 'pri_2'])
+
+  // 撤回 pri_1 仅移除 pri_1，保留 pri_2、数据复盘规则与手写段
+  const afterWithdraw1 = removePrincipleBlock(withBoth, 'pri_1')
+  assert.deepEqual(listAppliedPrincipleIds(afterWithdraw1), ['pri_2'])
+  assert.match(afterWithdraw1, /## 我的固定习惯/)
+  assert.match(afterWithdraw1, /## 数据复盘规则/)
+  assert.doesNotMatch(afterWithdraw1, /首屏就给最终截图/)
+
+  // 撤回最后一条后清理空的 ## 个人写作准则 节，保留手写段与数据复盘规则
+  const afterWithdraw2 = removePrincipleBlock(afterWithdraw1, 'pri_2')
+  assert.equal(extractPrinciplesSection(afterWithdraw2), null)
+  assert.match(afterWithdraw2, /## 我的固定习惯/)
+  assert.match(afterWithdraw2, /## 数据复盘规则/)
+})

@@ -144,7 +144,8 @@ function RuleDialog({ preview, pending }) {
         </div>
         <button type="button" className="ws-icon-btn" aria-label="关闭" onClick={requestClose}><Icon name="close" /></button>
       </div>
-      <code className="ws-ins-rule-path">{preview.path}</code>
+      <code className="ws-ins-rule-path">{preview.path}{preview.baseHash ? ` · #${String(preview.baseHash).slice(0, 10)}` : ''}</code>
+      {preview.conflictMessage ? <p className="ws-muted ws-small" role="alert">{preview.conflictMessage}</p> : null}
       <pre className="ws-ins-rule-pre">{preview.section}</pre>
       <div className="ws-dialog-foot">
         <button type="button" className="ws-review-btn" onClick={requestClose}>取消</button>

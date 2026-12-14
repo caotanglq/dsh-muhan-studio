@@ -2,7 +2,16 @@
 import React from 'react'
 import { summarizeMethodEvidence, summarizeNoteEvidence } from '../src/review-growth/evidence.js'
 import { MAX_GROUPING_ITEMS } from '../src/review-growth/grouping.js'
-import { fetchGrowthCandidates, mutateGrowth, previewEvidenceGrouping, requestEvidenceGrouping } from './state.js'
+import { renderPrincipleBlock } from '../src/review-growth/principles.js'
+import {
+  applyPrincipleSkillWrite,
+  fetchGrowthCandidates,
+  mutateGrowth,
+  previewEvidenceGrouping,
+  previewPrincipleSkillWrite,
+  requestEvidenceGrouping,
+  withdrawPrincipleSkillWrite,
+} from './state.js'
 
 const WINDOW_MODES = [['90', '近 90 天'], ['custom', '自定义'], ['all', '全部']]
 
@@ -34,6 +43,10 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   const [groupProposal, setGroupProposal] = React.useState(null)
   const [groupLoading, setGroupLoading] = React.useState(false)
   const [groupError, setGroupError] = React.useState('')
+  const [skillPreview, setSkillPreview] = React.useState(null)
+  const [skillPreviewLoading, setSkillPreviewLoading] = React.useState(false)
+  const [skillPreviewError, setSkillPreviewError] = React.useState('')
+  const [copiedPrincipleId, setCopiedPrincipleId] = React.useState(null)
   const reqSeqRef = React.useRef(0)
   const groupReqSeqRef = React.useRef(0)
   const groupAbortRef = React.useRef(null)
@@ -75,6 +88,47 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
     }
   }
   const onInvitePrinciple = seed => openPrincipleDraft(seed)
+  const appliedSkills = insights?.appliedPrincipleSkills ?? { writer: [], headline: [] }
+  const supportsManagedSkills = insights?.supportsManagedSkills !== false
+  const openSkillPreview = async ({ principleId, target = 'writer', mode = 'apply' }) => {
+    setSkillPreviewLoading(true)
+    setSkillPreviewError('')
+    try {
+      const res = await previewPrincipleSkillWrite({ principleId, target, mode })
+      setSkillPreview({ ...res, conflictMessage: '' })
+    } catch (err) {
+      setSkillPreviewError(err?.message || '无法读取技能预览，请重试。')
+    } finally {
+      setSkillPreviewLoading(false)
+    }
+  }
+  const confirmSkillPreview = async () => {
+    if (!skillPreview || skillPreview.managedSupported === false) return
+    const action = skillPreview.mode === 'withdraw' ? withdrawPrincipleSkillWrite : applyPrincipleSkillWrite
+    const res = await action({
+      principleId: skillPreview.principleId,
+      target: skillPreview.target,
+      expectedHash: skillPreview.baseHash,
+    })
+    if (res.ok) {
+      setSkillPreview(null)
+      setSkillPreviewError('')
+    } else if (res.status === 409 && res.preview) {
+      setSkillPreview({ managedSupported: true, ...res.preview, conflictMessage: res.error })
+    } else if (res.error) {
+      setSkillPreviewError(res.error)
+    }
+  }
+  const copyPrincipleText = async p => {
+    try {
+      const text = renderPrincipleBlock(p)
+      await navigator.clipboard?.writeText?.(text)
+      setCopiedPrincipleId(p.id)
+      setTimeout(() => setCopiedPrincipleId(cur => (cur === p.id ? null : cur)), 2000)
+    } catch {
+      setSkillPreviewError('复制失败，请手动选中准则内容复制。')
+    }
+  }
   const existingLabels = React.useMemo(
     () => [...new Set(Object.values(reviewEvidence).map(e => String(e?.label ?? '').trim()).filter(Boolean))],
     [reviewEvidence],
@@ -885,11 +939,79 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
 
       <section className="ws-methods-group" aria-label="个人写作准则">
         <div className="ws-ins-block-head">
-          <h4>个人写作准则（按题材触发，默认暂停，不改写入技能）</h4>
+          <h4>个人写作准则（默认仅用于稿面提醒，写入或撤回技能需先看差异确认）</h4>
           <button type="button" className="ws-link" onClick={() => (priFormOpen ? setPriFormOpen(false) : openPrincipleDraft({ scope: topicFilter }))}>
             {priFormOpen ? '收起表单' : '手动新建准则'}
           </button>
         </div>
+        {skillPreviewError ? <p className="ws-muted ws-small" role="alert">{skillPreviewError}</p> : null}
+        {skillPreview ? (
+          <div className="ws-methods-pattern-card" aria-label="长期技能写入预览">
+            <div className="ws-ins-block-head">
+              <strong>
+                {skillPreview.managedSupported === false
+                  ? '复制个人写作准则（当前端不直接写技能文件）'
+                  : skillPreview.mode === 'withdraw'
+                    ? `撤回预览：从 ${skillPreview.target}.md 移除「${skillPreview.principleName || skillPreview.principleId}」`
+                    : `写入预览：将「${skillPreview.principleName}」写入 ${skillPreview.target}.md`}
+              </strong>
+              <button type="button" className="ws-link" onClick={() => { setSkillPreview(null); setSkillPreviewError('') }}>关闭预览</button>
+            </div>
+            {skillPreview.managedSupported === false ? (
+              <>
+                <p className="ws-muted ws-small">{skillPreview.reason}</p>
+                <pre className="ws-ins-rule-pre">{skillPreview.copyText}</pre>
+              </>
+            ) : (
+              <>
+                {skillPreview.conflictMessage ? (
+                  <p className="ws-muted ws-small" role="alert">
+                    {skillPreview.conflictMessage}（不会恢复默认文风，请核对最新差异与文件哈希后再确认）
+                  </p>
+                ) : null}
+                {skillPreview.mode === 'apply' ? (
+                  <div className="ws-review-diag-actions">
+                    <span className="ws-muted ws-small">目标技能：</span>
+                    {['writer', 'headline'].map(t => (
+                      <button
+                        key={t}
+                        type="button"
+                        className={`ws-link${skillPreview.target === t ? ' is-on' : ''}`}
+                        disabled={skillPreviewLoading}
+                        onClick={() => void openSkillPreview({ principleId: skillPreview.principleId, target: t, mode: 'apply' })}
+                      >
+                        {t === 'writer' ? 'writer.md（写正文）' : 'headline.md（拟标题）'}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <p className="ws-muted ws-small">
+                  目标路径：<code>{skillPreview.path}</code> · 准则版本：v{skillPreview.principleVersion} · 文件哈希：<code title={skillPreview.baseHash}>{String(skillPreview.baseHash ?? '').slice(0, 12)}</code>
+                </p>
+                <p className="ws-muted ws-small">
+                  原文件摘要：{skillPreview.summary?.source} · 共 {skillPreview.summary?.lines ?? 0} 行
+                  {skillPreview.summary?.hasInsightsRule ? ' · 保留既有「数据复盘规则」' : ''}
+                  {skillPreview.summary?.hasPersonalStyle ? ' · 保留个人文风' : ''}
+                  {skillPreview.exception ? ` · 例外：${skillPreview.exception}` : ''}
+                </p>
+                <pre className="ws-ins-rule-pre">
+                  {skillPreview.mode === 'withdraw' ? skillPreview.removal : skillPreview.addition}
+                </pre>
+                <div className="ws-review-diag-actions">
+                  <button
+                    type="button"
+                    className="ws-review-btn"
+                    disabled={Boolean(pending) || skillPreviewLoading || (skillPreview.mode === 'withdraw' && !skillPreview.alreadyApplied)}
+                    onClick={() => void confirmSkillPreview()}
+                  >
+                    {skillPreview.mode === 'withdraw' ? '确认仅撤回这一段' : skillPreview.replaces ? '确认更新该托管段' : '确认写入技能'}
+                  </button>
+                  <button type="button" className="ws-link" onClick={() => { setSkillPreview(null); setSkillPreviewError('') }}>取消</button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : null}
         {priFormOpen ? (
           <form className="ws-ins-decision-form" onSubmit={submitPrinciple}>
             <label>准则名称（60 字以内）
@@ -916,12 +1038,17 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
         ) : null}
         {principlesList.length ? (
           <ul className="ws-methods-ev-list">
-            {principlesList.map(p => (
+            {principlesList.map(p => {
+              const inWriter = (appliedSkills.writer ?? []).includes(p.id)
+              const inHeadline = (appliedSkills.headline ?? []).includes(p.id)
+              const skillTags = [inWriter ? 'writer.md' : '', inHeadline ? 'headline.md' : ''].filter(Boolean)
+              return (
               <li key={p.id} className="ws-methods-ev-row">
                 <div className="ws-ins-block-head">
                   <strong>{p.name}</strong>
                   <span className="ws-muted ws-small">
-                    适用：{p.scope} · {p.origin === 'manual' ? '自己定的' : `依据 ${p.evidenceIds?.length ?? 0} 条证据`} · {p.needsReview ? '待复核（来源缺失）' : p.enabled ? '已启用' : '已暂停'}
+                    适用：{p.scope} · {p.origin === 'manual' ? '自己定的' : `依据 ${p.evidenceIds?.length ?? 0} 条证据`} · 稿面提醒：{p.needsReview ? '待复核（来源缺失）' : p.enabled ? '已启用' : '已暂停'}
+                    {skillTags.length ? ` · 已写进技能：${skillTags.join('、')}` : ''}
                   </span>
                 </div>
                 <p className="ws-small">{p.action}</p>
@@ -931,12 +1058,48 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
                   {p.needsReview ? (
                     <button type="button" className="ws-link" disabled={Boolean(pending)}
                       onClick={() => void mutateGrowth('principle.toggle', { id: p.id, enabled: true, confirmReview: true, expectedRevision: p.revision ?? 0 })}>
-                      确认来源变化并恢复启用
+                      确认来源变化并恢复稿面提醒
                     </button>
                   ) : (
                     <button type="button" className="ws-link" disabled={Boolean(pending)}
                       onClick={() => void mutateGrowth('principle.toggle', { id: p.id, enabled: !p.enabled, expectedRevision: p.revision ?? 0 })}>
-                      {p.enabled ? '暂停' : '确认启用'}
+                      {p.enabled ? '停用稿面提醒' : '启用稿面提醒'}
+                    </button>
+                  )}
+                  {supportsManagedSkills ? (
+                    <>
+                      <button
+                        type="button"
+                        className="ws-link"
+                        disabled={Boolean(pending) || skillPreviewLoading || Boolean(p.needsReview)}
+                        onClick={() => void openSkillPreview({ principleId: p.id, target: 'writer', mode: 'apply' })}
+                      >
+                        写进技能（先看预览）
+                      </button>
+                      {inWriter ? (
+                        <button
+                          type="button"
+                          className="ws-link"
+                          disabled={Boolean(pending) || skillPreviewLoading}
+                          onClick={() => void openSkillPreview({ principleId: p.id, target: 'writer', mode: 'withdraw' })}
+                        >
+                          从 writer.md 撤回
+                        </button>
+                      ) : null}
+                      {inHeadline ? (
+                        <button
+                          type="button"
+                          className="ws-link"
+                          disabled={Boolean(pending) || skillPreviewLoading}
+                          onClick={() => void openSkillPreview({ principleId: p.id, target: 'headline', mode: 'withdraw' })}
+                        >
+                          从 headline.md 撤回
+                        </button>
+                      ) : null}
+                    </>
+                  ) : (
+                    <button type="button" className="ws-link" onClick={() => void copyPrincipleText(p)}>
+                      {copiedPrincipleId === p.id ? '已复制准则文本' : '复制准则文本'}
                     </button>
                   )}
                   <button type="button" className="ws-link" disabled={Boolean(pending)}
@@ -949,7 +1112,8 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
                   </button>
                 </div>
               </li>
-            ))}
+              )
+            })}
           </ul>
         ) : <p className="ws-muted ws-small">还没有个人写作准则。可以从上方达标规律整理，或随时点「手动新建准则」。</p>}
       </section>

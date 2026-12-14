@@ -429,6 +429,7 @@ async function request(path, options) {
     error.status = res.status
     if (body?.code) error.code = body.code
     if (body?.activeJobId) error.activeJobId = body.activeJobId
+    if (body?.preview) error.preview = body.preview
     throw error
   }
   return body
@@ -1509,13 +1510,73 @@ export async function previewInsightRule(ruleId) {
 export async function applyInsightRule(ruleId) {
   setState({ pending: 'insights/rule-apply' })
   try {
-    const result = await request('insights/rule-apply', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ruleId, range: snap.insightsRulePreview?.range }) })
+    const result = await request('insights/rule-apply', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ruleId,
+        range: snap.insightsRulePreview?.range,
+        expectedHash: snap.insightsRulePreview?.baseHash,
+        confirmed: true,
+      }),
+    })
     setState({ insightsRulePreview: null })
     toast(`已写进 ${result.skill}.md`)
     return result
   } catch (err) {
+    if (err?.status === 409 && err?.preview) {
+      setState(s => ({ insightsRulePreview: { ...err.preview, range: s.insightsRulePreview?.range ?? snap.insightsRange, conflictMessage: err.message } }))
+    }
     toast(err.message, true)
     return null
+  } finally {
+    setState({ pending: null })
+  }
+}
+
+export async function previewPrincipleSkillWrite({ principleId, target = 'writer', mode = 'apply' }) {
+  return postJson('insights/principle-skill-preview', { principleId, target, mode })
+}
+
+export async function applyPrincipleSkillWrite({ principleId, target = 'writer', expectedHash }) {
+  setState({ pending: 'insights/principle-skill-apply' })
+  try {
+    const result = await postJson('insights/principle-skill-apply', {
+      principleId,
+      target,
+      expectedHash,
+      confirmed: true,
+    })
+    if (result?.appliedPrincipleSkills) {
+      setState(s => (s.insights ? { insights: { ...s.insights, appliedPrincipleSkills: result.appliedPrincipleSkills } } : {}))
+    }
+    toast(`已将准则写进 ${result.skill}.md`)
+    return { ok: true, result }
+  } catch (err) {
+    toast(err.message, true)
+    return { ok: false, status: err?.status ?? 0, error: err?.message || '写入失败', preview: err?.preview ?? null }
+  } finally {
+    setState({ pending: null })
+  }
+}
+
+export async function withdrawPrincipleSkillWrite({ principleId, target = 'writer', expectedHash }) {
+  setState({ pending: 'insights/principle-skill-withdraw' })
+  try {
+    const result = await postJson('insights/principle-skill-withdraw', {
+      principleId,
+      target,
+      expectedHash,
+      confirmed: true,
+    })
+    if (result?.appliedPrincipleSkills) {
+      setState(s => (s.insights ? { insights: { ...s.insights, appliedPrincipleSkills: result.appliedPrincipleSkills } } : {}))
+    }
+    toast(`已从 ${result.skill}.md 撤回该条准则`)
+    return { ok: true, result }
+  } catch (err) {
+    toast(err.message, true)
+    return { ok: false, status: err?.status ?? 0, error: err?.message || '撤回失败', preview: err?.preview ?? null }
   } finally {
     setState({ pending: null })
   }

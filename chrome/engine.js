@@ -136,6 +136,7 @@ export function createChromeEngine({ vfs, providerStore, fetchImpl, permsApi, tr
       error.status = res.statusCode
       if (body?.code) error.code = body.code
       if (body?.activeJobId) error.activeJobId = body.activeJobId
+      if (body?.preview) error.preview = body.preview
       throw error
     }
     if (transformLayoutHtml && String(path).split('?')[0] === 'layout' && typeof body?.html === 'string') {

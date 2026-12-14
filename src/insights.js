@@ -1,17 +1,19 @@
 // 复盘：导入公众号后台导出 → 按标题对上稿面 → 聚合对比 → 提炼规则。
 // 只算导出里真有的指标；单篇阅读是导出窗口内的合计，不是历史总阅读。
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { blockKind, HOOKS, HOOK_IDS, plainOf } from './article.js'
 import { BANNER_STYLES } from './banner.js'
 import { STYLE_NAMES, THEME_NAMES } from './layout.js'
 import { resolveExperimentPair } from './review-growth/comparison.js'
 import { isDecisionStale } from './review-growth/decisions.js'
 import { summarizeMethodEvidence, summarizeNoteEvidence } from './review-growth/evidence.js'
+import {
+  applyManagedSkillEdit,
+  extractInsightsSection,
+  previewManagedSkillEdit,
+  replaceInsightsSection,
+} from './writing-style.js'
 import { parseWorkbook } from './xls.js'
 
-const BUNDLED = join(dirname(fileURLToPath(import.meta.url)), '..', 'skills')
 const MIN_SAMPLE = 3
 export const INSIGHTS_EMPTY = { v: 1, tendency: null, growth: null, matches: {}, hooks: {}, details: [], experiments: [] }
 export const EXPERIMENT_RESULTS = { repeat: '值得再试', observe: '继续观察', stop: '到此为止' }
@@ -487,64 +489,52 @@ function ruleSection(rule, window) {
   return lines.join('\n')
 }
 
-export function extractInsightsSection(base) {
-  const lines = String(base ?? '').replace(/\r\n?/g, '\n').split('\n')
-  const start = lines.findIndex(line => /^## 数据复盘规则\s*$/.test(line))
-  if (start === -1) return null
-  let end = lines.length
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^## /.test(lines[i])) { end = i; break }
-  }
-  return lines.slice(start, end).join('\n').trimEnd()
-}
+export { extractInsightsSection, replaceInsightsSection }
 
-function replaceSection(base, section) {
-  const lines = base.split('\n')
-  const start = lines.findIndex(line => /^## 数据复盘规则\s*$/.test(line))
-  if (start === -1) return `${base.replace(/\s+$/, '')}\n\n${section}\n`
-  let end = lines.length
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^## /.test(lines[i])) { end = i; break }
-  }
-  lines.splice(start, end - start, ...section.split('\n'))
-  return lines.join('\n')
-}
-
-export { replaceSection as replaceInsightsSection }
-
-async function readSkillRaw(skillsDir, name) {
-  for (const dir of [skillsDir, BUNDLED]) {
-    try { return { text: await readFile(join(dir, `${name}.md`), 'utf8'), fromUser: dir === skillsDir } } catch (err) {
-      if (err.code !== 'ENOENT') throw err
-    }
-  }
-  throw new Error(`找不到 skill：${name}.md`)
-}
-
-/** 生成要写入的预览。不写文件。 */
-export async function previewRule(state, drafts, ruleId, skillsDir, range = 'all') {
+function resolveInsightRule(state, drafts, ruleId, range = 'all') {
   const scope = buildInsights(state, drafts, range)
   const rule = scope.rules.find(r => r.id === ruleId)
   if (!rule) throw Object.assign(new Error('这条规则已经不成立了，数据可能变了'), { status: 409 })
   if (!rule.target) throw Object.assign(new Error('皮肤对比只作参考，不写进 skill'), { status: 400 })
-  const { text, fromUser } = await readSkillRaw(skillsDir, rule.target)
   const section = ruleSection(rule, state.tendency.window) +
     (range !== 'all' ? `\n- 文章发表范围：${scope.articleRange.from} 至 ${scope.articleRange.to}。` : '')
-  return {
-    ruleId, skill: rule.target, path: join(skillsDir, `${rule.target}.md`),
-    isCopy: !fromUser, section, newContent: replaceSection(text, section),
-    replaces: /^## 数据复盘规则/m.test(text),
-  }
+  return { rule, section }
 }
 
-/** 确认后写入。服务端重新算一遍，不信客户端传来的内容。 */
-export async function applyRule(state, drafts, ruleId, skillsDir, range = 'all') {
-  const preview = await previewRule(state, drafts, ruleId, skillsDir, range)
-  await mkdir(skillsDir, { recursive: true })
-  const tmp = `${preview.path}.${process.pid}.tmp`
-  await writeFile(tmp, preview.newContent, { mode: 0o600 })
-  await rename(tmp, preview.path)
-  return { skill: preview.skill, path: preview.path }
+/** 生成要写入的预览。不写文件，走统一托管通道并返回目标文件哈希。 */
+export async function previewRule(state, drafts, ruleId, skillsDir, range = 'all') {
+  const { rule, section } = resolveInsightRule(state, drafts, ruleId, range)
+  const preview = await previewManagedSkillEdit(skillsDir, rule.target, text => ({
+    ruleId,
+    section,
+    newContent: replaceInsightsSection(text, section),
+    replaces: /^## 数据复盘规则/m.test(text),
+  }))
+  return preview
+}
+
+/** 确认后写入。走与个人准则、个人文风相同的统一互斥/备份/哈希校验/读回通道，绝不信任客户端传来的全文。 */
+export async function applyRule(
+  state,
+  drafts,
+  ruleId,
+  skillsDir,
+  range = 'all',
+  { expectedHash, confirmed } = {},
+) {
+  const { rule, section } = resolveInsightRule(state, drafts, ruleId, range)
+  const result = await applyManagedSkillEdit(skillsDir, rule.target, {
+    expectedHash,
+    confirmed,
+    requireConfirm: false,
+    transform: text => ({
+      ruleId,
+      section,
+      newContent: replaceInsightsSection(text, section),
+      replaces: /^## 数据复盘规则/m.test(text),
+    }),
+  })
+  return { skill: result.skill, path: result.path, hash: result.hash, backedUp: result.backedUp }
 }
 
 export { HOOKS, HOOK_IDS, STYLE_NAMES, THEME_NAMES, bannerName }

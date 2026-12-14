@@ -2002,3 +2002,160 @@ test('Task 17：模型只提议分组（发送预览、有界白名单、直连�
   )
   assert.equal(readFileSync(join(root, 'insights.json'), 'utf8'), insightsBefore)
 })
+
+test('Task 18：个人准则与整体规律统一写入通道（只读预览、拒绝客户端全文、停用提醒与撤回指令分离、同步不写本机技能）', async () => {
+  const { route } = await import('../src/host.js')
+  const { planThreeWayMerge } = await import('../src/cloud-merge.js')
+  const root = mkdtempSync(join(tmpdir(), 'ws-pri-skill-route-'))
+  const store = new Store(root)
+  const drafts = matchedDrafts()
+  await store.update(s => { s.articles.push(...drafts) })
+  const deps = { ...insDeps(store), route }
+
+  // 1) 新建并启用准则默认绝不写入任何本地 skill 文件
+  const saved = await insRequest(deps, 'insights/growth', {
+    post: {
+      op: 'principle.save',
+      payload: { name: '成果前置', scope: '工具实测', action: '前两段先展示最终成果', exception: '涉及账号安全先讲风险' },
+    },
+  })
+  const pri = Object.values(saved.writingPrinciples)[0]
+  const toggled = await insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.toggle', payload: { id: pri.id, enabled: true, expectedRevision: pri.revision } },
+  })
+  assert.equal(toggled.writingPrinciples[pri.id].enabled, true)
+  assert.deepEqual(toggled.appliedPrincipleSkills, { writer: [], headline: [] })
+
+  // 2) 预览并确认写入 writer.md；即使客户端夹带伪造全文也会被服务端彻底忽略
+  const pv = await insRequest(deps, 'insights/principle-skill-preview', {
+    post: { principleId: pri.id, target: 'writer', mode: 'apply' },
+  })
+  assert.equal(pv.managedSupported, true)
+  assert.equal(pv.target, 'writer')
+  assert.ok(pv.baseHash)
+  assert.match(pv.addition, /前两段先展示最终成果/)
+
+  await assert.rejects(
+    insRequest(deps, 'insights/principle-skill-apply', {
+      post: { principleId: pri.id, target: 'writer', expectedHash: pv.baseHash, confirmed: false },
+    }),
+    { status: 400 },
+  )
+
+  const applied = await insRequest(deps, 'insights/principle-skill-apply', {
+    post: {
+      principleId: pri.id,
+      target: 'writer',
+      expectedHash: pv.baseHash,
+      confirmed: true,
+      newContent: '# 被客户端篡改的全文，绝不能落盘',
+      content: '# 同样绝不能落盘',
+    },
+  })
+  const writerDisk = readFileSync(applied.path, 'utf8')
+  assert.doesNotMatch(writerDisk, /被客户端篡改/)
+  assert.match(writerDisk, /前两段先展示最终成果/)
+  assert.deepEqual(applied.appliedPrincipleSkills.writer, [pri.id])
+
+  // 3) 整体规律（## 数据复盘规则）与个人准则（## 个人写作准则）在同一 headline.md 共存 + 409 冲突保护
+  await insRequest(deps, 'insights/import?name=t.xls&range=all', { raw: tendencyXls() })
+  const rulePv = await insRequest(deps, 'insights/rule-preview', { post: { ruleId: 'hook:C' } })
+  assert.ok(rulePv.baseHash)
+  const ruleApplied = await insRequest(deps, 'insights/rule-apply', {
+    post: { ruleId: 'hook:C', expectedHash: rulePv.baseHash, confirmed: true },
+  })
+  const priHeadPv = await insRequest(deps, 'insights/principle-skill-preview', {
+    post: { principleId: pri.id, target: 'headline', mode: 'apply' },
+  })
+  await insRequest(deps, 'insights/principle-skill-apply', {
+    post: { principleId: pri.id, target: 'headline', expectedHash: priHeadPv.baseHash, confirmed: true },
+  })
+  const headlineBoth = readFileSync(ruleApplied.path, 'utf8')
+  assert.match(headlineBoth, /## 数据复盘规则/)
+  assert.match(headlineBoth, /## 个人写作准则/)
+  assert.match(headlineBoth, /前两段先展示最终成果/)
+
+  // 外部改动后用旧哈希写整体规律返回 409 并附带最新预览
+  const staleRuleRes = await new Promise(resolve => {
+    const req = {
+      url: '/wechat-studio/insights/rule-apply',
+      method: 'POST',
+      headers: {},
+      async *[Symbol.asyncIterator]() {
+        yield Buffer.from(JSON.stringify({ ruleId: 'hook:C', expectedHash: rulePv.baseHash, confirmed: true }))
+      },
+    }
+    const res = {
+      statusCode: 200,
+      setHeader() {},
+      writeHead(code) { this.statusCode = code },
+      end(body) { resolve({ status: this.statusCode, body: JSON.parse(String(body)) }) },
+    }
+    void route(deps, req, res)
+  })
+  assert.equal(staleRuleRes.status, 409)
+  assert.equal(staleRuleRes.body.code, 'SKILL_HASH_CONFLICT')
+  assert.ok(staleRuleRes.body.preview?.baseHash)
+
+  // 4) 停用稿面提醒与撤回技能指令完全分离
+  const paused = await insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.toggle', payload: { id: pri.id, enabled: false, expectedRevision: toggled.writingPrinciples[pri.id].revision } },
+  })
+  assert.equal(paused.writingPrinciples[pri.id].enabled, false)
+  // 停用提醒不会擅自改动已写入的技能文件
+  assert.deepEqual(paused.appliedPrincipleSkills.headline, [pri.id])
+
+  const wdPv = await insRequest(deps, 'insights/principle-skill-preview', {
+    post: { principleId: pri.id, target: 'headline', mode: 'withdraw' },
+  })
+  const wdRes = await insRequest(deps, 'insights/principle-skill-withdraw', {
+    post: { principleId: pri.id, target: 'headline', expectedHash: wdPv.baseHash, confirmed: true },
+  })
+  assert.deepEqual(wdRes.appliedPrincipleSkills.headline, [])
+  const headlineAfterWd = readFileSync(ruleApplied.path, 'utf8')
+  assert.match(headlineAfterWd, /## 数据复盘规则/)
+  assert.doesNotMatch(headlineAfterWd, /前两段先展示最终成果/)
+
+  // 5) 无托管能力的端提供复制文本并拒绝直接写盘
+  const unmanagedDeps = { ...deps, supportsManagedSkills: false }
+  const copyPv = await insRequest(unmanagedDeps, 'insights/principle-skill-preview', {
+    post: { principleId: pri.id, target: 'writer', mode: 'apply' },
+  })
+  assert.equal(copyPv.managedSupported, false)
+  assert.match(copyPv.copyText, /前两段先展示最终成果/)
+  const unmanagedApply = await insRequest(unmanagedDeps, 'insights/principle-skill-apply', {
+    post: { principleId: pri.id, target: 'writer', expectedHash: pv.baseHash, confirmed: true },
+  })
+  assert.match(unmanagedApply.error, /不支持托管写入/)
+
+  // 6) 云同步合并其他端新增的 writingPrinciples 绝不触发本机技能写入
+  const { createHash } = await import('node:crypto')
+  const sha = obj => {
+    const buf = Buffer.from(JSON.stringify(obj), 'utf8')
+    return { sha256: createHash('sha256').update(buf).digest('hex'), size: buf.length }
+  }
+  const syncRoot = mkdtempSync(join(tmpdir(), 'ws-pri-sync-noskill-'))
+  const baseIns = { v: 1, writingPrinciples: {} }
+  const localIns = { v: 1, writingPrinciples: {} }
+  const remoteIns = {
+    v: 1,
+    writingPrinciples: {
+      pri_remote: { id: 'pri_remote', name: '远端准则', scope: '教程', action: '先给目录', enabled: true, revision: 1 },
+    },
+  }
+  const plan = await planThreeWayMerge({
+    baseFiles: { 'insights.json': sha(baseIns) },
+    localFiles: { 'insights.json': sha(localIns) },
+    remoteFiles: { 'insights.json': sha(remoteIns) },
+    readBaseJson: async () => baseIns,
+    readLocalJson: async () => localIns,
+    readRemoteJson: async () => remoteIns,
+    deviceShortId: 'devA',
+    deviceName: 'Mac',
+    now: new Date('2026-12-14T10:00:00.000Z'),
+  })
+  assert.equal((plan.pull ?? []).some(p => String(p?.path ?? p).startsWith('skills/')), false)
+  assert.equal((plan.push ?? []).some(p => String(p?.path ?? p).startsWith('skills/')), false)
+  assert.equal([...plan.mergedJson.keys()].some(p => p.startsWith('skills/')), false)
+  assert.deepEqual(await (await import('../src/writing-style.js')).readAppliedPrinciplesMap(join(syncRoot, 'skills')), { writer: [], headline: [] })
+})
