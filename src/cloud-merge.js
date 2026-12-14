@@ -4,6 +4,7 @@ import { newId as defaultNewId } from './article.js'
 import { collectCoverEntries, collectDiagramEntries } from './article-duplicate-core.js'
 import { stripSecrets } from './backup.js'
 import { canonicalManifestHash } from './cloud-manifest.js'
+import { DELETE_WINS_GROWTH_KEYS, growthKeys } from './review-growth/sync.js'
 
 const SHARED_JSON_PATHS = new Set([
   'index.json',
@@ -23,7 +24,10 @@ const PREP_EXTS = new Set(['png', 'jpg', 'gif', 'webp'])
 const INDEX_RESERVED_KEYS = new Set(['format', 'order', 'currentId', 'deleting'])
 const PREP_RESERVED_KEYS = new Set(['bags', 'notes'])
 const LIBRARY_RESERVED_KEYS = new Set(['assets'])
-const INSIGHTS_RESERVED_KEYS = new Set(['tendency', 'growth', 'matches', 'hooks', 'details', 'experiments', 'lessons', 'lessonImports'])
+const INSIGHTS_RESERVED_KEYS = new Set([
+  'tendency', 'growth', 'matches', 'hooks', 'details', 'experiments', 'lessons', 'lessonImports',
+  ...growthKeys,
+])
 
 const DEFAULT_IGNORE_CONFLICT_KEYS = new Set(['id', 'createdAt', 'updatedAt'])
 const DEFAULT_ATOMIC_OBJECT_KEYS = new Set(['parentRef', 'image', 'link'])
@@ -364,23 +368,36 @@ function mergeBindingsThreeWay(baseBindings = [], localBindings = [], remoteBind
   return out
 }
 
-function mergeKeyedDict(baseDict, localDict, remoteDict) {
+function mergeKeyedDict(baseDict, localDict, remoteDict, { preferDeleteOnConflict = false } = {}) {
   const bMap = isPlainObject(baseDict) ? baseDict : {}
   const lMap = isPlainObject(localDict) ? localDict : {}
   const rMap = isPlainObject(remoteDict) ? remoteDict : {}
   const keys = new Set([...Object.keys(bMap), ...Object.keys(lMap), ...Object.keys(rMap)])
   const merged = {}
+  const preserved = {}
   let conflict = false
 
   for (const key of keys) {
     const bVal = Object.hasOwn(bMap, key) ? bMap[key] : undefined
     const lVal = Object.hasOwn(lMap, key) ? lMap[key] : undefined
     const rVal = Object.hasOwn(rMap, key) ? rMap[key] : undefined
+    if (preferDeleteOnConflict && bVal !== undefined) {
+      if (lVal === undefined && rVal !== undefined && !deepEqual(rVal, bVal)) {
+        conflict = true
+        preserved[key] = cloneValue(rVal)
+        continue
+      }
+      if (rVal === undefined && lVal !== undefined && !deepEqual(lVal, bVal)) {
+        conflict = true
+        preserved[key] = cloneValue(lVal)
+        continue
+      }
+    }
     const res = threeWayValue(bVal, lVal, rVal)
     if (res.conflict) conflict = true
     if (res.value !== undefined) merged[key] = res.value
   }
-  return { merged, conflict }
+  return { merged, conflict, preserved }
 }
 
 function rebuildOrder(survivingIds, remoteOrder = [], localOrder = []) {
@@ -1225,7 +1242,13 @@ function mergeInsightsExperiments(baseList, localList, remoteList, newUuid, summ
     if (!lItem && !rItem) continue
 
     const res = mergePlainObjects(bItem, lItem, rItem, { ignoreConflictKeys: new Set(['id']) })
-    if (!res.conflict) {
+    const draftChangedLocal = !deepEqual(lItem.draftId ?? null, bItem?.draftId ?? null)
+    const draftChangedRemote = !deepEqual(rItem.draftId ?? null, bItem?.draftId ?? null)
+    const adoptionKeys = ['adoption', 'actual', 'result', 'activeDecisionId']
+    const adoptionChangedLocal = adoptionKeys.some(k => !deepEqual(lItem[k], bItem?.[k]))
+    const adoptionChangedRemote = adoptionKeys.some(k => !deepEqual(rItem[k], bItem?.[k]))
+    const semanticConflict = (draftChangedLocal && adoptionChangedRemote) || (draftChangedRemote && adoptionChangedLocal)
+    if (!res.conflict && !semanticConflict) {
       merged.push(res.value)
     } else {
       merged.push(cloneValue(rItem))
@@ -1310,9 +1333,11 @@ async function resolveInsightsEntity({
   const growthRes = threeWayValue(baseDoc?.growth ?? null, localDoc.growth ?? null, remoteDoc.growth ?? null)
   if (growthRes.conflict) needsConflictFile = true
 
+  const conflictPreserved = {}
   const lessonImports = { ...localDoc.lessonImports, ...remoteDoc.lessonImports }
-  const lessonsRes = mergeKeyedDict(baseDoc?.lessons, localDoc.lessons, remoteDoc.lessons)
+  const lessonsRes = mergeKeyedDict(baseDoc?.lessons, localDoc.lessons, remoteDoc.lessons, { preferDeleteOnConflict: true })
   if (lessonsRes.conflict) needsConflictFile = true
+  if (Object.keys(lessonsRes.preserved).length) conflictPreserved.lessons = lessonsRes.preserved
   const matchesRes = mergeKeyedDict(baseDoc?.matches, localDoc.matches, remoteDoc.matches)
   if (matchesRes.conflict) needsConflictFile = true
 
@@ -1321,6 +1346,17 @@ async function resolveInsightsEntity({
 
   const detailsRes = mergeInsightsDetails(baseDoc?.details, localDoc.details, remoteDoc.details)
   if (detailsRes.conflict) needsConflictFile = true
+
+  const growthMerged = {}
+  for (const key of growthKeys) {
+    if (!baseDoc?.[key] && !localDoc[key] && !remoteDoc[key]) continue
+    const res = mergeKeyedDict(baseDoc?.[key], localDoc[key], remoteDoc[key], {
+      preferDeleteOnConflict: DELETE_WINS_GROWTH_KEYS.has(key),
+    })
+    if (res.conflict) needsConflictFile = true
+    if (Object.keys(res.preserved).length) conflictPreserved[key] = res.preserved
+    growthMerged[key] = res.merged
+  }
 
   const experiments = mergeInsightsExperiments(
     baseDoc?.experiments,
@@ -1343,6 +1379,7 @@ async function resolveInsightsEntity({
     details: detailsRes.merged,
     ...(Object.keys(lessonImports).length ? { lessonImports } : {}),
     ...(baseDoc?.lessons || localDoc.lessons || remoteDoc.lessons ? { lessons: lessonsRes.merged } : {}),
+    ...growthMerged,
     experiments,
   }
 
@@ -1362,7 +1399,11 @@ async function resolveInsightsEntity({
   if (needsConflictFile) {
     const conflictRelPath = allocateConflictPath(rel, deviceShortId, fileStamp, usedPaths)
     handledPaths.add(conflictRelPath)
-    mergedJson.set(conflictRelPath, cloneValue(localDoc))
+    const conflictDoc = cloneValue(localDoc)
+    for (const [dictKey, entries] of Object.entries(conflictPreserved)) {
+      conflictDoc[dictKey] = { ...(isPlainObject(conflictDoc[dictKey]) ? conflictDoc[dictKey] : {}), ...entries }
+    }
+    mergedJson.set(conflictRelPath, conflictDoc)
     pushSet.add(conflictRelPath)
     summaryConflicts.push({
       kind: 'insights-conflict',

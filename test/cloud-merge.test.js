@@ -1165,3 +1165,92 @@ test('settings.json conflict pulls remote, emits sanitized conflict copy in merg
     err => err.status === 400,
   )
 })
+
+test('Task 2 review growth collections merge by stable id, prefer delete on lessons/evidence conflict, and guard draftId vs adoption', async () => {
+  const { growthKeys } = await import('../src/review-growth/sync.js')
+  const makeBase = extra => ({
+    v: 1, tendency: null, growth: null, matches: {}, hooks: {}, details: [], experiments: [],
+    ...extra,
+  })
+
+  // 1. 循环六个集合：两端新增不同 ID、同 ID 不同内容冲突、单端删除、无新字段旧文档不输出空键
+  for (const key of growthKeys) {
+    const base = makeBase({ [key]: { keep: { v: 1 }, delLocal: { v: 1 }, bothEdit: { v: 1 } }, lessonImports: { m0: true } })
+    const local = makeBase({ [key]: { keep: { v: 1 }, bothEdit: { v: 'local' }, addLocal: { v: 2 } }, lessonImports: { m0: true, mL: true } })
+    const remote = makeBase({ [key]: { keep: { v: 1 }, delLocal: { v: 1 }, bothEdit: { v: 'remote' }, addRemote: { v: 3 } }, lessonImports: { m0: true, mR: true } })
+    const plan = await planThreeWayMerge({
+      baseFiles: { 'insights.json': jsonMeta(base) },
+      localFiles: { 'insights.json': jsonMeta(local) },
+      remoteFiles: { 'insights.json': jsonMeta(remote) },
+      readBaseJson: async () => base,
+      readLocalJson: async () => local,
+      readRemoteJson: async () => remote,
+      deviceShortId: 'devA',
+      now: new Date('2026-12-14T10:00:00.000Z'),
+    })
+    const merged = plan.mergedJson.get('insights.json')
+    assert.deepEqual(merged[key].keep, { v: 1 })
+    assert.deepEqual(merged[key].addLocal, { v: 2 })
+    assert.deepEqual(merged[key].addRemote, { v: 3 })
+    assert.equal(Object.hasOwn(merged[key], 'delLocal'), false)
+    assert.deepEqual(merged[key].bothEdit, { v: 'remote' })
+    assert.deepEqual(merged.lessonImports, { m0: true, mL: true, mR: true })
+    assert.ok(plan.mergedJson.has('insights.conflict-devA-20261214-1000.json'))
+    for (const other of growthKeys) {
+      if (other !== key) assert.equal(Object.hasOwn(merged, other), false)
+    }
+  }
+
+  // 2. lessons 与 reviewEvidence 删除 vs 修改双向对称：活动集合保持删除，另一端修改留在冲突副本
+  for (const dictKey of ['lessons', 'reviewEvidence']) {
+    const base = makeBase({ [dictKey]: { x1: { text: '原句' }, x2: { text: '原句二' } } })
+    // x1: 本地删 + 远端改；x2: 远端删 + 本地改
+    const local = makeBase({ [dictKey]: { x2: { text: '本地修改二' } } })
+    const remote = makeBase({ [dictKey]: { x1: { text: '远端修改一' } } })
+    const plan = await planThreeWayMerge({
+      baseFiles: { 'insights.json': jsonMeta(base) },
+      localFiles: { 'insights.json': jsonMeta(local) },
+      remoteFiles: { 'insights.json': jsonMeta(remote) },
+      readBaseJson: async () => base,
+      readLocalJson: async () => local,
+      readRemoteJson: async () => remote,
+      deviceShortId: 'devA',
+      now: new Date('2026-12-14T10:05:00.000Z'),
+    })
+    const merged = plan.mergedJson.get('insights.json')
+    assert.deepEqual(merged[dictKey], {}, `${dictKey} active dict must keep both deleted`)
+    const conflictDoc = plan.mergedJson.get('insights.conflict-devA-20261214-1005.json')
+    assert.deepEqual(conflictDoc[dictKey].x1, { text: '远端修改一' })
+    assert.deepEqual(conflictDoc[dictKey].x2, { text: '本地修改二' })
+  }
+
+  // 3. experiments：一端改实际采用、另一端改目标稿 -> 禁止把旧采用套到新稿上（拆成冲突副本）
+  const baseExp = makeBase({
+    experiments: [{ id: 'e1', sourceKey: 'd1', action: '提前实测', draftId: 'draft_old', adoption: 'pending', actual: '', result: null, extraFromFuture: 42 }],
+  })
+  const localExp = makeBase({
+    experiments: [{ id: 'e1', sourceKey: 'd1', action: '提前实测', draftId: 'draft_old', adoption: 'used', actual: '第二段加截图', result: null, extraFromFuture: 42 }],
+  })
+  const remoteExp = makeBase({
+    experiments: [{ id: 'e1', sourceKey: 'd1', action: '提前实测', draftId: 'draft_new', adoption: 'pending', actual: '', result: null, extraFromFuture: 42 }],
+  })
+  const expPlan = await planThreeWayMerge({
+    baseFiles: { 'insights.json': jsonMeta(baseExp) },
+    localFiles: { 'insights.json': jsonMeta(localExp) },
+    remoteFiles: { 'insights.json': jsonMeta(remoteExp) },
+    readBaseJson: async () => baseExp,
+    readLocalJson: async () => localExp,
+    readRemoteJson: async () => remoteExp,
+    deviceShortId: 'devA',
+    newUuid: () => 'e1_copy',
+    now: new Date('2026-12-14T10:10:00.000Z'),
+  })
+  const mergedExps = expPlan.mergedJson.get('insights.json').experiments
+  assert.equal(mergedExps.length, 2)
+  assert.equal(mergedExps[0].draftId, 'draft_new')
+  assert.equal(mergedExps[0].adoption, 'pending')
+  assert.equal(mergedExps[0].extraFromFuture, 42)
+  assert.equal(mergedExps[1].id, 'e1_copy')
+  assert.equal(mergedExps[1].draftId, 'draft_old')
+  assert.equal(mergedExps[1].adoption, 'used')
+})
