@@ -822,3 +822,65 @@ test('Task 1 收藏与稿件引用分离：读写、去重、并发版本、删�
   assert.equal(afterDel.experiments[0].action, '实测提前')
   assert.equal(afterDel.experiments[0].lessonId, undefined)
 })
+
+test('Task 4 主尝试创建、幂等去重、换重点保留原计划、保留未知字段与换稿清空采用', async () => {
+  const { route } = await import('../src/host.js')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-growth-t4-')))
+  const d1 = { ...createArticle({ title: '新稿一' }), id: 'draft_1' }
+  const d2 = { ...createArticle({ title: '新稿二' }), id: 'draft_2' }
+  await store.update(s => { s.articles.push(d1, d2) })
+  const deps = { ...insDeps(store), route }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key } = view0.articles[0]
+
+  // 幂等 requestId：相同载荷连点只创建一条；不同载荷报 409
+  const first = await insRequest(deps, 'insights/experiment', {
+    post: { requestId: 'req_1', sourceArticleKey: key, action: '首段放结果截图', draftId: d1.id, primaryMetric: 'completion', part: '开头' },
+  })
+  const firstAgain = await insRequest(deps, 'insights/experiment', {
+    post: { requestId: 'req_1', sourceArticleKey: key, action: '首段放结果截图', draftId: d1.id, primaryMetric: 'completion', part: '开头' },
+  })
+  assert.equal(first.experiments.length, 1)
+  assert.equal(firstAgain.experiments.length, 1)
+  const exp1 = first.experiments[0]
+  assert.ok(exp1.methodId)
+  assert.equal(exp1.adoption, 'pending')
+  assert.equal(first.primaryAttemptByDraft[d1.id], exp1.id)
+  await assert.rejects(insRequest(deps, 'insights/experiment', {
+    post: { requestId: 'req_1', sourceArticleKey: key, action: '改了内容', draftId: d1.id },
+  }), { status: 409 })
+
+  // 第二条尝试：保留原计划为主 -> 两条均存在，主指针仍为 exp1
+  const second = await insRequest(deps, 'insights/experiment', {
+    post: { requestId: 'req_2', sourceArticleKey: key, action: '标题加实测数字', draftId: d1.id, primaryMetric: 'openRate', setPrimary: false },
+  })
+  assert.equal(second.experiments.length, 2)
+  assert.equal(second.primaryAttemptByDraft[d1.id], exp1.id)
+  const exp2 = second.experiments.find(e => e.id !== exp1.id)
+
+  // 切换主尝试；拒绝跨稿主键
+  const switched = await insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.setPrimary', payload: { draftId: d1.id, attemptId: exp2.id } },
+  })
+  assert.equal(switched.primaryAttemptByDraft[d1.id], exp2.id)
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.setPrimary', payload: { draftId: d2.id, attemptId: exp2.id } },
+  }), { status: 400 })
+
+  // 注入未知未来字段 + 已采用态，再编辑/换目标稿：未知字段保留，换目标稿清空原主指针与采用态
+  await deps.insightsStore.update(s => {
+    const target = s.experiments.find(e => e.id === exp2.id)
+    target.futureField = 'keep-me'
+    target.adoption = 'used'
+    target.actual = '标题前置了数字'
+  })
+  const moved = await insRequest(deps, 'insights/experiment', {
+    post: { id: exp2.id, action: '标题加实测数字', draftId: d2.id },
+  })
+  const movedExp = moved.experiments.find(e => e.id === exp2.id)
+  assert.equal(movedExp.futureField, 'keep-me')
+  assert.equal(movedExp.adoption, 'pending')
+  assert.equal(movedExp.actual, '')
+  assert.equal(moved.primaryAttemptByDraft[d1.id], undefined)
+  assert.equal(moved.primaryAttemptByDraft[d2.id], exp2.id)
+})

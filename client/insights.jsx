@@ -1,6 +1,7 @@
 // 复盘页：导入公众号后台导出 → 概况 / 每日阅读 / 本期文章（就地诊断）/ 写作尝试 / 整体规律 / 底部折叠。
 // 只渲染导出里真有的指标；单篇阅读是导出窗口内的合计。显示名都由数据层算好，这里不引服务端模块。
 import React from 'react'
+import { PRIMARY_METRIC_LABELS, PRIMARY_METRICS } from '../src/review-growth/attempts.js'
 import { compareArticle, diagnoseArticle } from './article-score.js'
 import { applyInsightRule, closeInsightRule, importInsights, loadInsights, matchInsightDetail, previewInsightRule, saveInsightExperiment, setInsightDetailTopic, setState, useStudio } from './state.js'
 import { AnimatedNumber, SlidingTabs, scrollBehavior, useDialogClose } from './motion.jsx'
@@ -157,10 +158,13 @@ function RuleDialog({ preview, pending }) {
 
 const RANGES = [['7', '近 7 天'], ['30', '近 30 天'], ['all', '全部']]
 
-function ExperimentCard({ experiment, source, details, drafts, pending, onSaved, reveal, initialAction }) {
+function ExperimentCard({ experiment, source, details, drafts, experiments = [], primaryAttemptByDraft = {}, pending, onSaved, reveal, initialAction, initialMetric = null }) {
   const [action, setAction] = React.useState(experiment ? experiment.action ?? '' : initialAction ?? '')
   const [draftId, setDraftId] = React.useState(experiment?.draftId ?? '')
+  const [primaryMetric, setPrimaryMetric] = React.useState(experiment ? (experiment.primaryMetric ?? '') : (initialMetric ?? ''))
+  const [setPrimary, setSetPrimary] = React.useState(true)
   const [saved, setSaved] = React.useState(false)
+  const requestIdRef = React.useRef(!experiment ? `exp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}` : null)
   const cardRef = React.useRef(null)
   const actionRef = React.useRef(null)
   React.useEffect(() => {
@@ -173,10 +177,26 @@ function ExperimentCard({ experiment, source, details, drafts, pending, onSaved,
     return () => cancelAnimationFrame(frame)
   }, [experiment?.id, reveal])
   const { savedDraft, sourceWindow, next, status } = experimentProgress({ experiment, draftId, source, details, drafts })
+  const existingPrimaryId = draftId ? primaryAttemptByDraft[draftId] : null
+  const existingPrimary = existingPrimaryId && existingPrimaryId !== experiment?.id
+    ? experiments.find(item => item.id === existingPrimaryId)
+    : null
   const clean = action.trim()
-  const dirty = clean !== experiment?.action || draftId !== (experiment?.draftId ?? '')
+  const dirty = clean !== experiment?.action
+    || draftId !== (experiment?.draftId ?? '')
+    || (primaryMetric || null) !== (experiment?.primaryMetric ?? null)
   const save = async result => {
-    if (await saveInsightExperiment({ id: experiment?.id, sourceKey: source?.key, sourceArticleKey: source?.sourceArticleKey, action: clean, draftId: draftId || null, result })) {
+    if (await saveInsightExperiment({
+      id: experiment?.id,
+      requestId: !experiment ? requestIdRef.current : undefined,
+      sourceKey: source?.key,
+      sourceArticleKey: source?.sourceArticleKey,
+      action: clean,
+      draftId: draftId || null,
+      primaryMetric: primaryMetric || null,
+      setPrimary: existingPrimary ? setPrimary : undefined,
+      result,
+    })) {
       setSaved(true)
       onSaved?.()
     }
@@ -189,11 +209,22 @@ function ExperimentCard({ experiment, source, details, drafts, pending, onSaved,
     <form onSubmit={event => { event.preventDefault(); void save(null) }}>
       <label>下一篇试什么 <textarea ref={actionRef} rows={2} maxLength={300} required value={action}
         placeholder="例如：同类实测的首屏先放结果截图，把背景放到后面" onChange={event => setAction(event.target.value)} /></label>
+      <label>主要观察指标 <select value={primaryMetric} onChange={event => setPrimaryMetric(event.target.value)}>
+        <option value="">暂不指定</option>
+        {PRIMARY_METRICS.map(id => <option key={id} value={id}>{PRIMARY_METRIC_LABELS[id]}</option>)}
+      </select></label>
       <label>关联下一篇稿件 <select value={draftId} onChange={event => setDraftId(event.target.value)}>
         <option value="">稍后关联</option>
         {draftId && !savedDraft ? <option value={draftId} disabled>稿件已不可用</option> : null}
         {drafts.filter(draft => draft.id !== source?.draftId).map(draft => <option key={draft.id} value={draft.id}>{draft.title}</option>)}
       </select></label>
+      {existingPrimary ? (
+        <fieldset className="ws-ins-primary-choice">
+          <legend className="ws-muted ws-small">这篇稿已有重点尝试「{existingPrimary.action.slice(0, 32)}{existingPrimary.action.length > 32 ? '…' : ''}」</legend>
+          <label><input type="radio" name={`pri-${experiment?.id ?? 'new'}`} checked={!setPrimary} onChange={() => setSetPrimary(false)} /> 保留原计划为主，本条并存</label>
+          <label><input type="radio" name={`pri-${experiment?.id ?? 'new'}`} checked={setPrimary} onChange={() => setSetPrimary(true)} /> 改为本次重点（原计划保留）</label>
+        </fieldset>
+      ) : null}
       <button className="ws-review-btn" type="submit" disabled={Boolean(pending) || !clean || !dirty || Boolean(draftId && !savedDraft)}>{experiment ? '保存修改' : '保存这条尝试'}</button>
     </form>
     {saved && !dirty ? <p className="ws-muted ws-small" role="status">已保存到复盘首页的「写作尝试」。</p> : null}
@@ -545,11 +576,11 @@ export function InsightsView() {
       {tendency ? <ArticleList status={status} onStatus={value => { setStatus(value); setOpenKey(null) }} rows={rows} verdicts={verdicts} drafts={insights.drafts} sort={sort} onSort={setSort}
         filterGroup={filterGroup} onClearFilter={() => setFilter(null)} openKey={openKey} onToggle={setOpenKey}
         onOpenDetail={key => openDetail(key)} onImport={chooseFile}
-        renderExperiment={({ detail, initialAction, onDone }) => <ExperimentCard source={detail} initialAction={initialAction}
-          details={details} drafts={insights.drafts} pending={pending} onSaved={onDone} />} /> : null}
+        renderExperiment={({ detail, initialAction, initialMetric, onDone }) => <ExperimentCard source={detail} initialAction={initialAction} initialMetric={initialMetric}
+          details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} pending={pending} onSaved={onDone} />} /> : null}
 
       <Experiments experiments={experiments} details={details} drafts={insights.drafts} onOpen={openDetail}
-        renderPending={item => <ExperimentCard experiment={item} details={details} drafts={insights.drafts} pending={pending} />} />
+        renderPending={item => <ExperimentCard experiment={item} source={{ draftId: insights.articles.find(a => a.key === item.sourceArticleKey)?.articleId }} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} pending={pending} />} />
       {tendency ? <Patterns insights={insights} filter={filter} onPick={pick} onPreviewRule={previewInsightRule} pending={pending} /> : null}
       <div className="ws-review-folds">
         {growth ? <details className="ws-review-fold">

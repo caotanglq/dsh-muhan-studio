@@ -52,6 +52,7 @@ import { END_MARK_STYLE_IDS, IMAGE_FRAME_STYLE_IDS, normalizeEndMark, normalizeI
 import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
 import { ensureMigratedLessons, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
+import { newAttemptFields, normalizePrimaryMetric, REVIEW_PARTS } from './review-growth/attempts.js'
 import { REFERENCE_STATES, referenceKey } from './review-growth/references.js'
 import { applyRule, buildInsights, enrichRows, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
@@ -2201,6 +2202,23 @@ export async function route(deps, req, res) {
         })
         return json(res, 200, await insightsView(deps, body.range))
       }
+      if (op === 'attempt.setPrimary') {
+        const draftId = typeof payload.draftId === 'string' ? payload.draftId.trim() : ''
+        const attemptId = typeof payload.attemptId === 'string' ? payload.attemptId.trim() : ''
+        if (!draftId || !attemptId || BAD_KEY.has(draftId) || BAD_KEY.has(attemptId)) {
+          throw Object.assign(new Error('无效的主尝试参数'), { status: 400 })
+        }
+        await deps.insightsStore.update(async state => {
+          const articles = (await store.read()).articles
+          if (!articles.some(a => a.id === draftId)) throw Object.assign(new Error('找不到目标稿件'), { status: 404 })
+          const exp = (state.experiments ?? []).find(e => e.id === attemptId)
+          if (!exp) throw Object.assign(new Error('找不到这条尝试'), { status: 404 })
+          if (exp.draftId !== draftId) throw Object.assign(new Error('该尝试不属于当前稿件'), { status: 400 })
+          const primaries = state.primaryAttemptByDraft ??= {}
+          primaries[draftId] = attemptId
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
       throw Object.assign(new Error(`不支持的复盘成长操作：${op}`), { status: 400 })
     }
     case 'insights/experiment':
@@ -2218,13 +2236,84 @@ export async function route(deps, req, res) {
         if (draftId && !(await store.read()).articles.some(draft => draft.id === draftId)) {
           throw Object.assign(new Error('找不到关联稿件'), { status: 404 })
         }
-        const result = existing && existing.draftId === draftId && existing.action === action ? body.result ?? null : null
+        let primaryMetric = existing?.primaryMetric ?? null
+        if (body.primaryMetric !== undefined) {
+          try { primaryMetric = normalizePrimaryMetric(body.primaryMetric) }
+          catch (err) { throw Object.assign(new Error(err.message), { status: 400 }) }
+        }
+        let part = existing?.part ?? ''
+        if (body.part !== undefined) {
+          const cleanPart = typeof body.part === 'string' ? body.part.trim() : ''
+          if (cleanPart && !REVIEW_PARTS.includes(cleanPart)) throw Object.assign(new Error('无效的写作环节'), { status: 400 })
+          part = cleanPart
+        }
+        let lessonId = existing?.lessonId
+        if (!existing && body.lessonId) {
+          const lid = typeof body.lessonId === 'string' ? body.lessonId.trim() : ''
+          if (!state.lessons || !Object.hasOwn(state.lessons, lid)) {
+            throw Object.assign(new Error('找不到对应的收藏经验'), { status: 404 })
+          }
+          lessonId = lid
+        }
+        const requestId = !existing && typeof body.requestId === 'string' && body.requestId.trim() ? body.requestId.trim().slice(0, 80) : null
+        if (!existing && requestId) {
+          const dup = items.find(row => row.requestId === requestId)
+          if (dup) {
+            const same = dup.action === action
+              && (dup.draftId ?? null) === draftId
+              && (dup.sourceKey ?? null) === (sourceKey ?? null)
+              && (dup.sourceArticleKey ?? null) === (sourceArticleKey ?? null)
+              && (dup.primaryMetric ?? null) === (primaryMetric ?? null)
+              && (dup.part ?? '') === part
+              && (dup.lessonId ?? null) === (lessonId ?? null)
+            if (!same) throw Object.assign(new Error('重复提交了不同内容的写作尝试，请刷新后重试'), { status: 409 })
+            return
+          }
+        }
+        const draftChanged = Boolean(existing && (existing.draftId ?? null) !== draftId)
+        const result = existing && !draftChanged && existing.action === action ? body.result ?? null : null
         if (result != null && !Object.hasOwn(EXPERIMENT_RESULTS, result)) {
           throw Object.assign(new Error('请选一个有效结论'), { status: 400 })
         }
-        const item = { id: existing?.id ?? randomUUID(), sourceKey, action, draftId, result,
-          ...(sourceArticleKey ? { sourceArticleKey, sourceTitle: article?.title ?? existing?.sourceTitle } : {}) }
+        let methodId = existing?.methodId
+        if (!methodId) {
+          const byLesson = lessonId ? items.find(row => row.lessonId === lessonId && row.methodId) : null
+          const byPrev = body.previousExperimentId ? items.find(row => row.id === body.previousExperimentId) : null
+          methodId = byLesson?.methodId ?? byPrev?.methodId ?? byPrev?.id ?? randomUUID()
+        }
+        const baseFields = existing
+          ? {
+            ...existing,
+            revision: (existing.revision ?? 0) + 1,
+            ...(draftChanged ? { adoption: 'pending', actual: '', activeDecisionId: null } : {}),
+          }
+          : newAttemptFields(methodId, primaryMetric)
+        const item = {
+          ...baseFields,
+          id: existing?.id ?? randomUUID(),
+          sourceKey: sourceKey ?? null,
+          action,
+          draftId,
+          result,
+          methodId,
+          primaryMetric,
+          ...(part ? { part } : {}),
+          ...(lessonId ? { lessonId } : {}),
+          ...(requestId ? { requestId } : {}),
+          ...(body.previousExperimentId && !existing ? { previousExperimentId: String(body.previousExperimentId) } : {}),
+          ...(sourceArticleKey ? { sourceArticleKey, sourceTitle: article?.title ?? existing?.sourceTitle } : {}),
+        }
+        if (!part) delete item.part
         state.experiments = existing ? items.map(row => row.id === item.id ? item : row) : [item, ...items]
+        const primaries = state.primaryAttemptByDraft ??= {}
+        if (draftChanged && existing.draftId && primaries[existing.draftId] === existing.id) {
+          delete primaries[existing.draftId]
+        }
+        if (draftId) {
+          if (body.setPrimary === true || !primaries[draftId]) {
+            primaries[draftId] = item.id
+          }
+        }
       })
       return json(res, 200, await insightsView(deps, body.range))
     case 'insights/detail-topic':

@@ -108,6 +108,8 @@ function Report({ result: { review, facts }, row, lessons, onBringLesson }) {
 function NextTry({ row, detail, review, suggestion, renderExperiment, busy, recording, setRecording }) {
   const [saved, setSaved] = React.useState(false)
   const measures = review?.metrics.slice(0, 2) ?? []
+  const allowedMetrics = new Set(['reads7', 'shareRate', 'completion', 'openRate', 'duration'])
+  const primaryMetric = review?.metrics?.find(m => allowedMetrics.has(m.id))?.id ?? null
   const plan = measures.length ? [suggestion, ...measures.map((m, i) =>
     `${i ? '辅助' : '主要'}观察 ${m.label}（本篇 ${m.value}）`)].join('\n') : suggestion
   return <div className="ws-critique-next">
@@ -120,7 +122,12 @@ function NextTry({ row, detail, review, suggestion, renderExperiment, busy, reco
       onClick={() => { setRecording(!recording); setSaved(false) }}>{recording ? '收起记录' : '记成写作尝试'}</button>
       {!detail && plan && <button type="button" className="ws-review-btn" onClick={() => copyText(plan, '已复制写作建议')}>复制建议</button>}
     </div>
-    {recording ? renderExperiment({ detail: detail ?? { sourceArticleKey: row.key, draftId: row.articleId }, initialAction: plan ?? '', onDone: () => { setRecording(false); setSaved(true) } }) : null}
+    {recording ? renderExperiment({
+      detail: detail ?? { sourceArticleKey: row.key, draftId: row.articleId },
+      initialAction: suggestion ?? '',
+      initialMetric: primaryMetric,
+      onDone: () => { setRecording(false); setSaved(true) },
+    }) : null}
     {saved ? <small role="status">已记成写作尝试。</small> : null}
   </div>
 }
