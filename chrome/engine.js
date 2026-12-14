@@ -93,6 +93,7 @@ export function createChromeEngine({ vfs, providerStore, fetchImpl, permsApi, tr
 
   const invalidateCaches = detail => {
     const fullReset = Boolean(detail?.restored || detail?.synced || detail?.reset)
+    if (fullReset) handler.resetReview()
     for (const s of [store, prepStore]) {
       if (fullReset) s.reset()
       else s.cache = null

@@ -3,7 +3,7 @@
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HOOKS, HOOK_IDS } from './article.js'
+import { blockKind, HOOKS, HOOK_IDS, plainOf } from './article.js'
 import { BANNER_STYLES } from './banner.js'
 import { STYLE_NAMES, THEME_NAMES } from './layout.js'
 import { parseWorkbook } from './xls.js'
@@ -317,7 +317,12 @@ export function buildInsights(state, drafts, range = 'all') {
   return {
     hasData: Boolean(tendency || state.growth || details.length),
     details,
-    experiments: state.experiments ?? [],
+    experiments: (state.experiments ?? []).map(item => {
+      if (!item.sourceArticleKey) return item
+      const detail = details.filter(d => d.articleKey === item.sourceArticleKey)
+        .sort((a, b) => b.importedAt.localeCompare(a.importedAt))[0]
+      return { ...item, sourceKey: detail?.key ?? null }
+    }),
     detailTargets: allRows.map(({ key, title, publishedAt }) => ({ key, title, publishedAt })),
     articleRange: window ? { from: rangeStart, to: window.to } : null,
     tendency: tendency ? { fileName: tendency.fileName, importedAt: tendency.importedAt, window } : null,
@@ -334,7 +339,38 @@ export function buildInsights(state, drafts, range = 'all') {
     compare, calendar, rules,
     rulesInsufficient: rules.length === 0,
     unmatched: allRows.filter(r => !r.matched),
-    drafts: drafts.map(d => ({ id: d.id, title: d.title || '未命名文章', hook: d.hook ?? null })),
+    drafts: (() => {
+      const boundBy = new Map()
+      for (const row of allRows) {
+        if (row.articleId && !boundBy.has(row.articleId)) boundBy.set(row.articleId, { key: row.key, title: row.title })
+      }
+      return drafts.map(d => {
+        const texts = (d.blocks ?? []).map(b => b?.text?.trim()).filter(t =>
+          t && !['media', 'comment', 'placeholder', 'rule', 'code'].includes(blockKind(t)))
+        let chars = 0
+        let excerpt = ''
+        for (const t of texts) {
+          const plain = plainOf(t).replace(/\s+/g, ' ').trim()
+          if (!plain) continue
+          chars += plain.length
+          if (!excerpt && blockKind(t) !== 'heading') excerpt = plain.slice(0, 88)
+        }
+        if (!excerpt && texts.length) excerpt = plainOf(texts[0]).replace(/\s+/g, ' ').trim().slice(0, 88)
+        const bound = boundBy.get(d.id)
+        return {
+          id: d.id,
+          title: d.title || '未命名文章',
+          hook: d.hook ?? null,
+          chars,
+          excerpt,
+          updatedAt: d.updatedAt ?? d.createdAt ?? null,
+          publishedAt: d.publishedAt ?? null,
+          archived: Boolean(d.archivedAt),
+          matchedKey: bound?.key ?? null,
+          matchedTitle: bound?.title ?? null,
+        }
+      })
+    })(),
     minSample: MIN_SAMPLE,
   }
 }

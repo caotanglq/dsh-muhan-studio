@@ -51,6 +51,7 @@ import {
 import { END_MARK_STYLE_IDS, IMAGE_FRAME_STYLE_IDS, normalizeEndMark, normalizeImageFrame, STYLES, THEMES, detectionText, renderLayout, resolveLayoutPreferences, themeColors } from './layout.js'
 import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
+import { reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
 import { applyRule, buildInsights, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
 import { Pipeline } from './pipeline.js'
@@ -1524,6 +1525,8 @@ export async function route(deps, req, res) {
         else store.cache = null
         if (typeof prepStore.reset === 'function') prepStore.reset()
         else prepStore.cache = null
+        resetReviewCache(store)
+        deps.legacyLessons?.reset()
         if (deps.insightsStore) {
           if (typeof deps.insightsStore.reset === 'function') deps.insightsStore.reset()
           else deps.insightsStore.cache = null
@@ -1585,6 +1588,8 @@ export async function route(deps, req, res) {
           else store.cache = null
           if (typeof prepStore.reset === 'function') prepStore.reset()
           else prepStore.cache = null
+          resetReviewCache(store)
+          deps.legacyLessons?.reset()
           if (deps.insightsStore) {
             if (typeof deps.insightsStore.reset === 'function') deps.insightsStore.reset()
             else deps.insightsStore.cache = null
@@ -2141,15 +2146,23 @@ export async function route(deps, req, res) {
       startInlineInsertion(deps, article.id, diagram.id, body.expectedAnchorHash, body.acceptStale === true, imageHost(settings))
       return ok()
     }
+    case 'insights/review-lessons':
+      return json(res, 200, await reviewLessons(deps, body))
+    case 'insights/review-link':
+      return json(res, 200, await readPublicArticle(body.link, deps.fetchImpl))
+    case 'insights/article-review':
+      return json(res, 200, await reviewArticle(deps, body))
     case 'insights/experiment':
       await deps.insightsStore.update(async state => {
         const items = state.experiments ?? []
         const existing = body.id ? items.find(item => item.id === body.id) : null
         if (body.id && !existing) throw Object.assign(new Error('找不到这条尝试'), { status: 404 })
-        const sourceKey = existing?.sourceKey ?? body.sourceKey
+        const sourceArticleKey = existing ? existing.sourceArticleKey : body.sourceArticleKey
+        const article = sourceArticleKey && state.tendency?.articles.find(a => a.key === sourceArticleKey)
+        const sourceKey = existing ? existing.sourceKey : sourceArticleKey ? null : body.sourceKey
         const source = (state.details ?? []).find(detail => detail.key === sourceKey)
         const action = typeof body.action === 'string' ? body.action.trim() : ''
-        if (!source || !action || action.length > 300) throw Object.assign(new Error('请选择来源文章，并填写 300 字以内的改法'), { status: 400 })
+        if ((!source && !article && !existing?.sourceArticleKey) || !action || action.length > 300) throw Object.assign(new Error('请选择来源文章，并填写 300 字以内的改法'), { status: 400 })
         const draftId = body.draftId || null
         if (draftId && !(await store.read()).articles.some(draft => draft.id === draftId)) {
           throw Object.assign(new Error('找不到关联稿件'), { status: 404 })
@@ -2158,7 +2171,8 @@ export async function route(deps, req, res) {
         if (result != null && !Object.hasOwn(EXPERIMENT_RESULTS, result)) {
           throw Object.assign(new Error('请选一个有效结论'), { status: 400 })
         }
-        const item = { id: existing?.id ?? randomUUID(), sourceKey, action, draftId, result }
+        const item = { id: existing?.id ?? randomUUID(), sourceKey, action, draftId, result,
+          ...(sourceArticleKey ? { sourceArticleKey, sourceTitle: article?.title ?? existing?.sourceTitle } : {}) }
         state.experiments = existing ? items.map(row => row.id === item.id ? item : row) : [item, ...items]
       })
       return json(res, 200, await insightsView(deps, body.range))
@@ -3811,6 +3825,11 @@ export function createHandler(ctx, {
       if (res.headersSent) return res.end()
       json(res, err.status || 500, { error: err.message, ...(err.code ? { code: err.code } : {}) })
     }
+  }
+  handler.resetReview = () => {
+    insightsStore.reset()
+    deps.legacyLessons?.reset()
+    resetReviewCache(store)
   }
   handler.dispose = () => {
     disposeJobOwner(ownerId)

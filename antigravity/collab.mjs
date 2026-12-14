@@ -89,6 +89,8 @@ import {
   renderWriterSkill,
 } from '../src/writing-style.js'
 
+import { articleReviewSystem } from '../src/article-review.js'
+
 export const COLLAB_TASKS = [
   'draft',
   'chat',
@@ -104,6 +106,7 @@ export const COLLAB_TASKS = [
   'inline_diagrams',
   'inline_style',
   'inline_style_test',
+  'article_review',
   'writing_style_analyze',
   'writing_style_preview',
   'prep_extract_brief',
@@ -308,6 +311,7 @@ const COLLAB_STYLE_KINDS = new Set([
   'inline_style',
   'cover_style_test',
   'inline_style_test',
+  'article_review',
   'writing_style_analyze',
   'writing_style_preview',
   'prep_extract_brief',
@@ -449,7 +453,7 @@ export function stageCollabStyleRequest(root, { kind, payload = {} } = {}) {
     stagedPayload = {
       rawText: typeof payload.rawText === 'string' ? payload.rawText : '',
     }
-  } else if (kind === 'prep_cluster_notes') {
+  } else if (kind === 'prep_cluster_notes' || kind === 'article_review') {
     stagedPayload = {}
   } else {
     stagedPayload = {
@@ -611,6 +615,12 @@ function splitPayloadAndWarnings(normalized) {
 /**
  * 为 Antigravity 对话中的模型生成完整任务提示词与写回契约。
  */
+function pendingReview(root, requestId) {
+  const staged = typeof requestId === 'string' && readStagedStyleFile(root, requestId)
+  if (staged?.kind !== 'article_review' || staged.status !== 'pending') throw fail('复盘请求不存在、已完成或已过期。', 409)
+  return staged
+}
+
 export async function getCollabPrompt({ store, prepStore = null, root, skillsDir, task, articleId, params = {}, resolveArticleId = null }) {
   if (!COLLAB_TASKS.includes(task)) {
     throw fail(`不支持的协作任务：${task}（可选：${COLLAB_TASKS.join('、')}）。`, 400)
@@ -713,6 +723,15 @@ export async function getCollabPrompt({ store, prepStore = null, root, skillsDir
       system: req.system,
       user: req.user,
       applyHint: `严格按 slots 顺序输出 JSON {"values":[...]}（不要出现任何禁用词）后，立即调用 studio_apply_result({ task: "cover_style_test", params: ${JSON.stringify(applyParams)}, result })，系统将自动校验并调用已配置的生图接口生成样图回传向导。`,
+    }
+  }
+
+  if (task === 'article_review') {
+    const { requestId } = pendingReview(resolvedRoot, params.requestId)
+    return {
+      task, articleId: '', articleTitle: '单篇深度复盘', requestId, system: articleReviewSystem,
+      user: '请使用本次协作消息中随附的复盘 JSON 素材，不要读取当前稿面或其他稿件。',
+      applyHint: `只回传点评 JSON，调用 studio_apply_result({ task: "article_review", params: { requestId: "${requestId}" }, result })，不要回传输入全文。`,
     }
   }
 
@@ -1455,6 +1474,16 @@ export async function applyCollabResult({ store, prepStore = null, root, invokeH
       job,
       summary: `已完成自定义封面样图试生成，向导预览已自动更新。`,
     }
+  }
+
+  if (task === 'article_review') {
+    const staged = pendingReview(resolvedRoot, params.requestId)
+    const { requestId } = staged
+    const raw = typeof result === 'string' ? result : JSON.stringify(result)
+    if (!raw || raw.length > 40000) throw fail('复盘结果为空或过长。', 400)
+    writeStagedStyleFile(resolvedRoot, requestId, { ...staged, status: 'done', updatedAt: Date.now(), result: { raw } })
+    await store.update(state => { recordCollabCompletion(state, { task, articleId: requestId }) })
+    return { ok: true, task, requestId, summary: '已回传单篇复盘，面板将核对原文与数据。' }
   }
 
   if (task === 'writing_style_analyze') {

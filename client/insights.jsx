@@ -176,7 +176,7 @@ function ExperimentCard({ experiment, source, details, drafts, pending, onSaved,
   const clean = action.trim()
   const dirty = clean !== experiment?.action || draftId !== (experiment?.draftId ?? '')
   const save = async result => {
-    if (await saveInsightExperiment({ id: experiment?.id, sourceKey: source?.key, action: clean, draftId: draftId || null, result })) {
+    if (await saveInsightExperiment({ id: experiment?.id, sourceKey: source?.key, sourceArticleKey: source?.sourceArticleKey, action: clean, draftId: draftId || null, result })) {
       setSaved(true)
       onSaved?.()
     }
@@ -185,7 +185,7 @@ function ExperimentCard({ experiment, source, details, drafts, pending, onSaved,
   const signed = value => `${value > 0 ? '+' : value < 0 ? '−' : ''}${fmt(Math.abs(value))}`
   return <div className="ws-ins-experiment" ref={cardRef} tabIndex={-1}>
     {experiment ? <div className="ws-ins-block-head"><strong>已记录的尝试</strong><span className="ws-ins-highlight-label">{status}</span></div>
-      : <p className="ws-muted ws-small">先记下一个具体改法。关联新稿并导入明细后，这里会对比两篇发表后 7 天的阅读与分享。</p>}
+      : <p className="ws-muted ws-small">先记下一个具体改法。关联新稿并补齐两篇的单篇明细后，可对比首周阅读与分享。</p>}
     <form onSubmit={event => { event.preventDefault(); void save(null) }}>
       <label>下一篇试什么 <textarea ref={actionRef} rows={2} maxLength={300} required value={action}
         placeholder="例如：同类实测的首屏先放结果截图，把背景放到后面" onChange={event => setAction(event.target.value)} /></label>
@@ -399,6 +399,7 @@ export function InsightsView() {
   const preview = useStudio(s => s.insightsRulePreview)
   const [sort, setSort] = React.useState('reads')
   const [filter, setFilter] = React.useState(null)
+  const [status, setStatus] = React.useState('all')
   const [openKey, setOpenKey] = React.useState(null)
   const [detailView, setDetailView] = React.useState(null)
   const openDetail = (key, section, peer, experiment) => setDetailView({ key, section, peer, experiment })
@@ -413,7 +414,13 @@ export function InsightsView() {
   }, [insightsOpen, insights])
   const verdicts = React.useMemo(() => insights?.articles ? articleVerdicts(insights.articles, insights.details ?? []) : new Map(), [insights])
 
-  const pick = (dimension, id) => setFilter(cur => (cur && cur.dimension === dimension && cur.id === id ? null : { dimension, id }))
+  const showArticles = (status, group = null) => {
+    setStatus(status)
+    setFilter(group)
+    setOpenKey(null)
+    requestAnimationFrame(() => document.getElementById('ws-review-articles-title')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }))
+  }
+  const pick = (dimension, id) => showArticles('all', filter?.dimension === dimension && filter.id === id ? null : { dimension, id })
   const onFile = e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) importInsights(file) }
   const chooseFile = () => fileRef.current?.click()
   const importing = pending === 'insights/import'
@@ -433,7 +440,7 @@ export function InsightsView() {
         <div className="ws-review-tools">
           {insights?.tendency ? <SlidingTabs activeKey={range} className="ws-tabs ws-review-tabs" role="group" aria-label="文章发表范围">
             {RANGES.map(([id, label]) => <button type="button" key={id} className={range === id ? 'is-on' : ''} aria-pressed={range === id}
-              onClick={() => { setFilter(null); setOpenKey(null); loadInsights(id) }}>{label}</button>)}
+              onClick={() => { setStatus('all'); setFilter(null); setOpenKey(null); loadInsights(id) }}>{label}</button>)}
           </SlidingTabs> : null}
           <button type="button" className="ws-review-btn" disabled={importing} onClick={chooseFile}>
             <Icon name="upload" size={15} />{importing ? '导入中…' : '导入后台数据'}
@@ -503,7 +510,7 @@ export function InsightsView() {
       : ruleCount > 0
         ? <button type="button" className="ws-ed-ulink" onClick={() => scrollTo('ws-review-patterns-title')}>去确认规矩</button>
         : lowCount > 0
-          ? <button type="button" className="ws-ed-ulink" onClick={() => scrollTo('ws-review-articles-title')}>查看偏低文章</button>
+          ? <button type="button" className="ws-ed-ulink" onClick={() => showArticles('low')}>查看偏低文章</button>
           : null
 
   return shell(<>
@@ -512,7 +519,7 @@ export function InsightsView() {
         label="本期提要"
         items={(
           <>
-            {lowCount > 0 ? <span className="ws-ed-proof-item is-warn"><b>{lowCount}</b> 篇低于同题材中位</span> : null}
+            {lowCount > 0 ? <span className="ws-ed-proof-item is-warn"><b>{lowCount}</b> 篇阅读偏低</span> : null}
             {ruleCount > 0 ? <span className="ws-ed-proof-item is-warn"><b>{ruleCount}</b> 条规矩待你确认</span> : null}
             {missingDetailCount > 0 ? <span className="ws-ed-proof-item"><b>{missingDetailCount}</b> 篇待补齐明细</span> : null}
             {otherGapCount > 0 ? <span className="ws-ed-proof-item"><b>{otherGapCount}</b> 项资料待补</span> : null}
@@ -522,48 +529,49 @@ export function InsightsView() {
       />
     ) : null}
     <section className="ws-review-summary" aria-label="本期概况">
-      <h1 className="ws-review-headline">{overview.first}{overview.first && overview.second ? <br /> : null}{overview.second ? <span>{overview.second}</span> : null}</h1>
+      <h1 className="ws-review-headline">{overview.first}{overview.second ? <span>{overview.second}</span> : null}</h1>
       {tendency && numCards.length ? <dl className="ws-review-nums">
         {numCards.map(([label, value]) => <div key={label}><dt>{label}</dt><dd><AnimatedNumber value={Number(value)} format={fmt} /></dd></div>)}
       </dl> : null}
     </section>
-    <div className="ws-review-body">
-      <div className="ws-review-main">
+    <div className="ws-review-main">
+      <div className="ws-review-body" data-trend={Boolean(tendency)}>
         {tendency ? <div className="ws-review-trend-wrap">
           <DailyReads daily={insights.daily} articles={insights.detailTargets} window={tendency.window} onImport={chooseFile} />
           <SourceBar daily={insights.daily} />
         </div> : null}
-        {tendency ? <ArticleList rows={rows} verdicts={verdicts} drafts={insights.drafts} sort={sort} onSort={setSort}
-          filterGroup={filterGroup} onClearFilter={() => setFilter(null)} openKey={openKey} onToggle={setOpenKey}
-          onOpenDetail={key => openDetail(key)} onImport={chooseFile}
-          renderExperiment={({ detail, initialAction, onDone }) => <ExperimentCard source={detail} initialAction={initialAction}
-            details={details} drafts={insights.drafts} pending={pending} onSaved={onDone} />} /> : null}
-
-        <Experiments experiments={experiments} details={details} drafts={insights.drafts} onOpen={openDetail} />
-        {tendency ? <Patterns insights={insights} filter={filter} onPick={pick} onPreviewRule={previewInsightRule} pending={pending} /> : null}
-        <div className="ws-review-folds">
-          {growth ? <details className="ws-review-fold">
-            <summary>用户增长 <span aria-hidden="true">›</span></summary>
-            <div className="ws-review-fold-table"><table><thead><tr><th scope="col">日期</th><th scope="col">新关注</th><th scope="col">取消关注</th><th scope="col">净增</th></tr></thead>
-              <tbody>{insights.growthDaily.map(day => <tr key={day.date}><td>{day.date}</td><td>{fmt(day.newFollows)}</td><td>{fmt(day.unfollows)}</td><td>{fmt(day.net)}</td></tr>)}</tbody>
-            </table></div>
-          </details> : null}
-          <details className="ws-review-fold" open={!tendency && details.length > 0}>
-            <summary>已导入的数据 <small>账号统计 {tendency ? 1 : 0} 份 · 单篇明细 {details.length} 份</small> <span aria-hidden="true">›</span></summary>
-            <ul className="ws-review-lines">
-              {accountFiles.map(([label, file]) => <li key={label}><div className="ws-review-line">
-                <span className="ws-review-line-copy"><b title={file.fileName}>{label} · {file.fileName}</b><small>{file.window.from} 至 {file.window.to} · 导入于 {stamp(file.importedAt)}</small></span>
-              </div></li>)}
-              {details.map(detail => <li key={detail.key}><button type="button" className="ws-review-line ws-calm-row" onClick={() => openDetail(detail.key)}>
-                <span className="ws-review-line-copy"><b title={detail.fileName}>{detail.title}</b>
-                  <small>{[detail.fileName, detail.window ? `${detail.window.from} 至 ${detail.window.to}` : null, `导入于 ${stamp(detail.importedAt)}`].filter(Boolean).join(' · ')}</small></span>
-                <span className="ws-review-line-end">{detail.articleKey ? '打开' : '待匹配'}</span>
-              </button></li>)}
-            </ul>
-          </details>
-        </div>
+        <GapsPanel gaps={gaps} drafts={insights.drafts} pending={pending} onImport={chooseFile} onOpenDetail={openDetail} />
       </div>
-      <GapsPanel gaps={gaps} drafts={insights.drafts} pending={pending} onImport={chooseFile} onOpenDetail={openDetail} />
+      {tendency ? <ArticleList status={status} onStatus={value => { setStatus(value); setOpenKey(null) }} rows={rows} verdicts={verdicts} drafts={insights.drafts} sort={sort} onSort={setSort}
+        filterGroup={filterGroup} onClearFilter={() => setFilter(null)} openKey={openKey} onToggle={setOpenKey}
+        onOpenDetail={key => openDetail(key)} onImport={chooseFile}
+        renderExperiment={({ detail, initialAction, onDone }) => <ExperimentCard source={detail} initialAction={initialAction}
+          details={details} drafts={insights.drafts} pending={pending} onSaved={onDone} />} /> : null}
+
+      <Experiments experiments={experiments} details={details} drafts={insights.drafts} onOpen={openDetail}
+        renderPending={item => <ExperimentCard experiment={item} details={details} drafts={insights.drafts} pending={pending} />} />
+      {tendency ? <Patterns insights={insights} filter={filter} onPick={pick} onPreviewRule={previewInsightRule} pending={pending} /> : null}
+      <div className="ws-review-folds">
+        {growth ? <details className="ws-review-fold">
+          <summary>用户增长 <span aria-hidden="true">›</span></summary>
+          <div className="ws-review-fold-table"><table><thead><tr><th scope="col">日期</th><th scope="col">新关注</th><th scope="col">取消关注</th><th scope="col">净增</th></tr></thead>
+            <tbody>{insights.growthDaily.map(day => <tr key={day.date}><td>{day.date}</td><td>{fmt(day.newFollows)}</td><td>{fmt(day.unfollows)}</td><td>{fmt(day.net)}</td></tr>)}</tbody>
+          </table></div>
+        </details> : null}
+        <details className="ws-review-fold" open={!tendency && details.length > 0}>
+          <summary>已导入的数据 <small>账号统计 {tendency ? 1 : 0} 份 · 单篇明细 {details.length} 份</small> <span aria-hidden="true">›</span></summary>
+          <ul className="ws-review-lines">
+            {accountFiles.map(([label, file]) => <li key={label}><div className="ws-review-line">
+              <span className="ws-review-line-copy"><b title={file.fileName}>{label} · {file.fileName}</b><small>{file.window.from} 至 {file.window.to} · 导入于 {stamp(file.importedAt)}</small></span>
+            </div></li>)}
+            {details.map(detail => <li key={detail.key}><button type="button" className="ws-review-line ws-calm-row" onClick={() => openDetail(detail.key)}>
+              <span className="ws-review-line-copy"><b title={detail.fileName}>{detail.title}</b>
+                <small>{[detail.fileName, detail.window ? `${detail.window.from} 至 ${detail.window.to}` : null, `导入于 ${stamp(detail.importedAt)}`].filter(Boolean).join(' · ')}</small></span>
+              <span className="ws-review-line-end">{detail.articleKey ? '打开' : '待匹配'}</span>
+            </button></li>)}
+          </ul>
+        </details>
+      </div>
     </div>
 
     {selectedDetail ? <DetailDialog key={selectedDetail.key} detail={selectedDetail} details={details} drafts={insights.drafts} experiments={experiments} targets={insights.detailTargets} pending={pending} initialSection={detailView.section} initialPeer={detailView.peer} initialExperiment={detailView.experiment} onClose={() => setDetailView(null)} /> : null}

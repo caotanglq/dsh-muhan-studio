@@ -450,3 +450,311 @@ test('normTitle：NFKC 与空白归一', () => {
   assert.equal(normTitle('ＡＢＣ  标题'), 'ABC 标题')
   assert.equal(HOOK_IDS.includes('C'), true)
 })
+
+test('单篇深度复盘：显式生成、引用核验、缓存、数据及原文失效保护', async () => {
+  const { route } = await import('../src/host.js')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-deep-review-')))
+  const draft = matchedDrafts()[0]
+  await store.update(s => { s.articles.push(draft) })
+  let calls = 0
+  let quote = '足够长的正文内容'
+  let editDuringReview = false
+  const llm = { prepareCall: async () => ({
+    async *stream({ messages }) {
+      calls++
+      assert.equal(messages[0].source.task, 'article-review')
+      const input = JSON.parse(messages[0].content[0].text)
+      assert.equal(input.title, draft.title)
+      if (editDuringReview) {
+        assert.equal(input.facts.reads7, 70)
+        assert.equal(input.facts.median7, 140)
+        assert.equal(input.facts.sameTopic, true)
+        assert.equal(input.facts.comparable, true)
+        await store.update(s => { s.articles[0].blocks[0].text += '生成中修改。' })
+      } else assert.equal(input.facts.reads7, null)
+      assert.equal(input.paragraphs.length, 1)
+      const notes = ['选题', '标题', '开头', '正文', '结尾'].map(part =>
+        ({ part, paragraph: 1, quote, decision: part === '正文' ? '保留' : '优化', summary: '结论', comment: '点评', rewrite: '改写' }))
+      yield { type: 'text-delta', text: JSON.stringify({ headline: '短评', insight: '数据观察', strength: '优点', focus: '建议', action: '试试', notes }) }
+    },
+  }) }
+  const deps = { ...insDeps(store), route, ctx: { get: key => ({
+    llm, agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'mock' }) },
+  })[key] } }
+  const imported = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key, articleId } = imported.articles.find(r => r.matched)
+  const request = fields => insRequest(deps, 'insights/article-review', { post: { key, articleId, ...fields } })
+  const { version, review } = await request()
+  assert.equal(review, null)
+  assert.equal(calls, 0)
+  await assert.rejects(request({ articleId: 'wrong' }), { status: 409 })
+  const run = { version, generate: true }
+  const [first, second] = await Promise.all([request(run), request(run)])
+  assert.deepEqual(first, second)
+  assert.equal(first.review.notes[1].quote, draft.title)
+  assert.equal(first.review.notes[2].quote, quote)
+  assert.equal(first.review.notes[3].rewrite, '')
+  assert.deepEqual(await request(), first)
+  assert.equal(calls, 1)
+  quote = '原文中不存在的句子'
+  await assert.rejects(request({ ...run, refresh: true }), /引文/)
+  assert.deepEqual(await request(), first)
+  await deps.insightsStore.update(s => { s.tendency.articles.find(a => a.key === key).reads++ })
+  assert.equal((await request()).review, null)
+  await assert.rejects(request(run), { status: 409 })
+  const fresh = await request()
+  await store.update(s => { s.articles[0].blocks[0].text += '更新后的正文。' })
+  await assert.rejects(request({ ...run, version: fresh.version }), { status: 409 })
+  assert.equal(calls, 2)
+  await deps.insightsStore.update(s => {
+    s.details = s.tendency.articles.slice(0, 4).map(a => ({
+      articleKey: a.key, key: 'detail-' + a.key, title: a.title, topic: '实测', importedAt: '2026-12-01',
+      daily: Array.from({ length: 7 }, (_, i) => ({
+        date: new Date(Date.parse(a.publishedAt) + i * 86400000).toISOString().slice(0, 10),
+        channel: '全部', reads: a.key === key ? 10 : 20,
+      })),
+    }))
+  })
+  editDuringReview = true
+  quote = '足够长的正文内容'
+  const latest = await request()
+  await assert.rejects(request({ ...run, version: latest.version }), { status: 409 })
+  assert.equal((await request()).review, null)
+  assert.equal(calls, 3)
+})
+
+test('未关联稿件也能分析单篇明细，数据与粘贴原文隔离，经验可去重和取消', async () => {
+  const { route } = await import('../src/host.js')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-review-data-')))
+  const deps = { ...insDeps(store), route }
+  const view = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key, title } = view.articles[0]
+  await deps.insightsStore.update(s => {
+    s.details = [{ key: 'detail', title, articleKey: key, importedAt: '2026-12-14', daily: [],
+      metrics: [{ label: '完读率', value: 0.1134 }, { label: '平均停留时长', value: 58 },
+        { label: '分享', value: 2577 }, { label: '新增关注', value: 332 }],
+      conversion: [{ label: '送达人数', value: 10000 }, { label: '公众号消息阅读人数', value: 868 }] }]
+  })
+  const inputs = []
+  const llm = { prepareCall: async () => ({ async *stream({ messages }) {
+    const input = JSON.parse(messages[0].content[0].text)
+    inputs.push(input)
+    const notes = ['选题', '标题', '开头', '正文', '结尾'].map(part =>
+      ({ part, decision: '保留', paragraph: 1, quote: '信息坟场', summary: '对照有力', comment: '保留短句' }))
+    yield { type: 'text-delta', text: JSON.stringify({ headline: '短评', insight: '分析', action: '观察分享比例',
+      strength: '对照表达', focus: '验证', notes }) }
+  } }) }
+  deps.ctx = { get: name => ({ llm, agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'mock' }) } })[name] }
+  const request = fields => insRequest(deps, 'insights/article-review', { post: { key, ...fields } })
+  const generate = async fields => request({ ...fields, version: (await request(fields)).version, generate: true })
+  const data = await generate({ mode: 'data', text: '不该发送' })
+  assert.equal(data.facts.comparable, false)
+  assert.equal(inputs[0].facts.detail.openRate, 0.0868)
+  assert.equal(inputs[0].facts.detail.completion, 0.1134)
+  assert.equal(inputs[0].facts.detail.duration, 58)
+  assert.equal(inputs[0].facts.detail.shares, 2577)
+  assert.equal(inputs[0].facts.detail.follows, 332)
+  assert.deepEqual(inputs[0].paragraphs, [])
+  assert.deepEqual(data.review.notes, [])
+  const paste = await generate({ mode: 'paste', text: '微信群是信息坟场。' })
+  assert.equal(paste.review.notes.length, 5)
+  assert.ok(paste.review.notes.every(note => note.rewrite === ''))
+  assert.equal((await request({ mode: 'paste', text: '另一份正文' })).review, null)
+  const reopened = await request({ mode: 'data' })
+  assert.deepEqual(reopened.review, data.review)
+  assert.deepEqual(reopened.pasted, paste.review)
+  await deps.insightsStore.update(s => { s.tendency.articles.find(a => a.key === key).reads++ })
+  const refreshed = await request({ mode: 'data' })
+  assert.equal(refreshed.pasted.stale, true)
+  assert.equal(refreshed.previous.stale, true)
+  assert.equal(refreshed.review, null)
+  assert.equal(refreshed.pasted.facts.windowReads, data.facts.windowReads)
+  assert.equal(refreshed.facts.windowReads, data.facts.windowReads + 1)
+  const lessons = post => insRequest(deps, 'insights/review-lessons', { post })
+  const item = { key, title, text: paste.review.strength, part: '开头', quote: '信息坟场' }
+  const saved = await lessons(item)
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].quote, item.quote)
+  assert.equal(saved[0].part, item.part)
+  assert.deepEqual(await lessons({ ...item, text: ' ' + item.text }), saved)
+  assert.deepEqual(await lessons({}), saved)
+  assert.deepEqual(await lessons({ remove: saved[0].id }), [])
+})
+
+test('公众号链接仅读取正文，拒绝站外地址、跳转和验证页', async () => {
+  const { readPublicArticle } = await import('../src/article-review.js')
+  const url = 'https://mp.weixin.qq.com/s/abc'
+  const result = await readPublicArticle(url, async (link, options) => {
+    assert.equal(options.redirect, 'error')
+    assert.equal(options.credentials, 'omit')
+    return new Response('<div id="js_content"><p>第一行</p><div>第二行</div><script>忽略</script></div>页脚')
+  })
+  assert.equal(result.text, '第一行\n第二行')
+  await assert.rejects(readPublicArticle('https://example.org/s/abc', assert.fail), /公众号文章链接/)
+  await assert.rejects(readPublicArticle(url, async () => new Response('请验证')), /公开正文/)
+})
+
+test('复盘保留图文、代码、动画卡片和表格位置，不把代码内部当作文章或引用', async () => {
+  const { reviewContent, readPublicArticle } = await import('../src/article-review.js')
+  const sample = ['三条硬规矩依次是', '![截图](https://example.org/private)', '```js', 'SECRET()', '```',
+    '下一节', '', '|项目|结果|', '|---|---|', '|甲|一|', '', '```svg-steps 操作', '第一步', '第二步', '```']
+  const { paragraphs, texts, markers } = reviewContent([sample.join('\n')])
+  assert.deepEqual(markers, [{ after: 1, kind: '图片或视频' }, { after: 1, kind: '代码块' }])
+  assert.equal(paragraphs[3].number, 2)
+  assert.equal(paragraphs[4].kind, 'table')
+  assert.equal(paragraphs[5].kind, '动画卡片')
+  assert.match(texts[3], /第一步/)
+  assert.doesNotMatch(JSON.stringify(paragraphs), /SECRET|private/)
+  assert.deepEqual(reviewContent(sample.join('\n').split('\n\n')).paragraphs, paragraphs)
+  const imported = await readPublicArticle('https://mp.weixin.qq.com/s/mock', async () =>
+    new Response('<div id="js_content"><p>图示如下</p><img src="x"><pre>SECRET</pre><table><tr><td>甲</td><td>乙</td></tr></table></div>'))
+  const parsed = reviewContent([imported.text])
+  assert.equal(parsed.markers.length, 2)
+  assert.equal(parsed.paragraphs.at(-1).kind, 'table')
+  assert.doesNotMatch(imported.text, /SECRET/)
+})
+
+test('复盘不把汇总数值当作传播或流失证据，只展示存在的验证指标', async () => {
+  const { parseReview } = await import('../src/article-review.js')
+  const raw = {
+    headline: '转发撑起推送之外的增量，但完读偏低，长文中间有断点。',
+    insight: '分享数约为完读人数的一半，可见转发并不依赖读完。',
+    action: '说明转发仍是收藏式。', strength: '用动词把步骤串起来', focus: '第 53 段承诺后直接跳到下一节。',
+    metrics: ['completion', 'fake', 'duration'],
+    notes: ['选题', '标题', '开头', '正文', '结尾'].map(part => ({
+      part, paragraph: 1, quote: '三条硬规矩', decision: part === '正文' ? '优化' : '保留',
+      summary: part === '正文' ? '后面直接跳到下一节' : '简洁', comment: '短句', rewrite: '不要凭空补写',
+    })),
+  }
+  const facts = { comparable: false, detail: { completion: 0.1134, duration: 58, shares: 2577 } }
+  const parsed = parseReview(JSON.stringify(raw), ['题目', '三条硬规矩'], facts, [{ after: 1, kind: '图片' }])
+  assert.doesNotMatch(JSON.stringify(parsed), /撑起|断点|偏低|收藏式|不依赖|跳到|凭空补写/)
+  assert.equal(parsed.notes[3].decision, '核对')
+  assert.equal(parsed.notes[3].rewrite, '')
+  assert.deepEqual(parsed.metrics.map(m => m.value), ['11.34%', '58 秒', '2,577'])
+  assert.match(parsed.insight, /？$/)
+  const sparse = parseReview(JSON.stringify(raw), ['题目'], { windowReads: 0 })
+  assert.deepEqual(sparse.metrics.map(m => m.value), ['0'])
+})
+
+test('只拦相邻缺漏与无依据的数据判断，允许排版差异和业务改写', async () => {
+  const { parseReview, reviewContent } = await import('../src/article-review.js')
+  assert.throws(() => reviewContent(['开头\n```js\n后文']), /未闭合/)
+  const raw = {
+    headline: '铺垫太长，导致核心结论出太晚', insight: '提前展示会提升吗？（对照本篇）',
+    action: '跳过背景', strength: '对照鲜明', focus: '这段信息密度偏低',
+    notes: ['选题', '标题', '开头', '正文', '结尾'].map((part, i) => ({
+      part, paragraph: i === 4 ? 3 : 1, decision: '优化', quote: '实测成本',
+      summary: ['缺少行动号召', '标题承诺高于正文干货', '开头未兑现标题承诺', '清单未列出', '清单未列出'][i],
+      comment: '可跳过背景', rewrite: '成本低于官方 API',
+    })),
+  }
+  const parse = facts => parseReview(JSON.stringify(raw), ['标题', '**实测**[成本](https://example.org)', '中间', '实测成本'], facts, [{ after: 1 }])
+  const parsed = parse({})
+  assert.equal(parsed.insight, raw.insight)
+  assert.equal(parsed.focus, raw.focus)
+  assert.equal(parsed.headline, raw.headline)
+  assert.deepEqual(parsed.notes.map(n => n.decision), ['优化', '优化', '优化', '核对', '优化'])
+  assert.equal(parsed.notes[2].rewrite, raw.notes[2].rewrite)
+  raw.headline = '完读率高于中位'
+  assert.notEqual(parse({}).headline, raw.headline)
+  assert.equal(parse({ comparable: true, stages: [{ id: 'read', value: 0.2, median: 0.1 }] }).headline, raw.headline)
+})
+
+test('读取链接保留表格行、解码实体并区分网络和权限异常', async () => {
+  const { readPublicArticle } = await import('../src/article-review.js')
+  const read = fn => readPublicArticle('https://mp.weixin.qq.com/s/test', fn)
+  await assert.rejects(read(async () => { throw new TypeError('redirect') }), /跳转/)
+  await assert.rejects(read(async () => { throw new DOMException('timeout', 'TimeoutError') }), /超时/)
+  const permission = Object.assign(new Error(), { status: 403, code: 'HOST_PERMISSION_REQUIRED' })
+  await assert.rejects(read(async () => { throw permission }), e => e === permission)
+  const { text } = await read(async () => new Response('<div id="js_content"><table><tr><td><p>&ldquo;甲&rdquo;</p><p>&mdash;</p></td>\n<td>&#20057;<br>&#x4E19;</td></tr></table></div>'))
+  assert.equal(text, '| “甲” — | 乙 丙 |')
+})
+
+test('趋势表可先记尝试，补导明细后关联，旧收藏只迁移一次', async () => {
+  const { route } = await import('../src/host.js')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-review-legacy-')))
+  const deps = { ...insDeps(store), route }
+  const view = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key, title } = view.articles[0]
+  const planned = await insRequest(deps, 'insights/experiment', { post: { sourceArticleKey: key, action: '先展示结果' } })
+  assert.equal(planned.experiments[0].sourceKey, null)
+  await deps.insightsStore.update(s => { s.details = [{ key: 'detail', title, articleKey: key, importedAt: '2026-12-14', daily: [] }] })
+  assert.equal((await insRequest(deps, 'insights/data')).experiments[0].sourceKey, 'detail')
+  const legacy = new JsonStore(store.root, { file: 'review-lessons.json', empty: { items: [] } })
+  await legacy.update(s => { s.items = [{ key, title, text: ' 短句 ' }] })
+  const lessons = post => insRequest(deps, 'insights/review-lessons', { post })
+  const [item] = await lessons({})
+  assert.equal(item.text, '短句')
+  await lessons({ remove: item.id })
+  assert.deepEqual(await lessons({}), [])
+})
+
+test('免 Key 协作只暂存任务，回传后校验复盘版本', async () => {
+  const { route } = await import('../src/host.js')
+  const { stageCollabStyleRequest, getCollabPrompt, applyCollabResult, readCollabStyleResult } = await import('../antigravity/collab.mjs')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-review-agy-')))
+  const deps = { ...insDeps(store), route, hostLabel: 'antigravity' }
+  const view = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key } = view.articles[0]
+  const request = fields => insRequest(deps, 'insights/article-review', { post: { key, mode: 'data', ...fields } })
+  const { version } = await request({})
+  const run = { version, generate: true }
+  assert.ok((await request({ ...run, prepareCollab: true })).user)
+  const task = 'article_review'
+  const { requestId } = stageCollabStyleRequest(store.root, { kind: task })
+  const options = { store, root: store.root, task, params: { requestId } }
+  assert.ok((await getCollabPrompt(options)).system)
+  const result = { headline: '先给结果', action: '第一段展示效果', insight: '打开率会变化吗？' }
+  await applyCollabResult({ ...options, result })
+  const collabResult = readCollabStyleResult(store.root, requestId).data.raw
+  assert.equal((await request({ ...run, collabResult })).review.headline, result.headline)
+  await deps.insightsStore.update(s => { s.tendency.articles.find(a => a.key === key).reads++ })
+  await assert.rejects(request({ ...run, collabResult }), { status: 409 })
+})
+
+test('同步重置后，旧会话迟到的生成结果不能写回缓存', async () => {
+  const { route } = await import('../src/host.js')
+  const { resetReviewCache } = await import('../src/article-review.js')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-review-reset-')))
+  const deps = { ...insDeps(store), route }
+  const view = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key } = view.articles[0]
+  const request = fields => insRequest(deps, 'insights/article-review', { post: { key, mode: 'data', ...fields } })
+  const llm = { prepareCall: async () => ({ async *stream() {
+    resetReviewCache(store)
+    yield { type: 'text-delta', text: JSON.stringify({ headline: '旧会话', action: '先写结果', insight: '会变化吗？' }) }
+  } }) }
+  deps.ctx = { get: name => ({ llm, agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'mock' }) } })[name] }
+  await assert.rejects(request({ generate: true, version: (await request({})).version }), { status: 409 })
+  assert.equal((await request({})).review, null)
+})
+
+test('稿面原稿关联器：去转义、折叠重复副本、智能推荐与多关键词检索高亮', async () => {
+  const { parseDraftTitle, rankDraftsForRow, highlightParts } = await import('../client/draft-picker-model.js')
+  assert.deepEqual(parseDraftTitle('写了一堆 AGENTS\\.md，Agent 照样出 Bug'), {
+    display: '写了一堆 AGENTS.md，Agent 照样出 Bug', copies: 0,
+  })
+  assert.deepEqual(
+    parseDraftTitle('剪辑提示词我一直写不好，直到把活交给了一个视频 Agent (副本) (副本) (副本) (副本)'),
+    { display: '剪辑提示词我一直写不好，直到把活交给了一个视频 Agent', copies: 4 },
+  )
+  const row = { key: 'k1', title: '豆包+剪辑 skill，自动剪视频实测', publishedAt: '2026-11-04', articleId: null }
+  const drafts = [
+    { id: 'd-copy', title: '豆包\\+剪辑 skill，自动剪视频实测 (副本) (副本)', chars: 2000, excerpt: '旧副本', updatedAt: '2026-11-03' },
+    { id: 'd-real', title: '豆包\\+剪辑 skill，自动剪视频实测', chars: 3200, excerpt: '先看剪完的成片效果', updatedAt: '2026-11-04' },
+    { id: 'd-empty', title: '豆包+剪辑 skill，自动剪视频实测', chars: 0, excerpt: '', updatedAt: '2026-11-04' },
+    { id: 'd-other', title: '我天天敲 Redis，源码却从没读完', chars: 4100, excerpt: '数据结构拆解', updatedAt: '2026-11-05' },
+  ]
+  const ranked = rankDraftsForRow(drafts, row)
+  assert.equal(ranked.recommended[0].id, 'd-real')
+  assert.equal(ranked.recommended[0].reason, '同名稿件')
+  assert.ok(ranked.recommended.findIndex(x => x.id === 'd-real') < ranked.recommended.findIndex(x => x.id === 'd-copy'))
+  const searched = rankDraftsForRow(drafts, row, '成片 剪辑')
+  assert.deepEqual(searched.all.map(x => x.id), ['d-real'])
+  assert.deepEqual(
+    highlightParts('先看剪完的成片效果', '成片'),
+    [{ text: '先看剪完的', hit: false }, { text: '成片', hit: true }, { text: '效果', hit: false }],
+  )
+})

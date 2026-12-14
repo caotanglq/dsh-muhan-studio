@@ -291,6 +291,7 @@ test('auto-merges disjoint field changes via readBaseJson across prep.json, imag
     experiments: [{ id: 'exp_1', sourceKey: 'd1', action: '改标题', draftId: null, result: null }],
   }
   const localInsights = {
+    lessons: { l1: { text: '短句' } },
     v: 1,
     tendency: { fileName: 't.xlsx', daily: [{ date: '2026-12-01', reads: 10 }] },
     growth: null,
@@ -300,6 +301,7 @@ test('auto-merges disjoint field changes via readBaseJson across prep.json, imag
     experiments: [{ id: 'exp_1', sourceKey: 'd1', action: '改首段', draftId: null, result: null }],
   }
   const remoteInsights = {
+    lessons: { l2: { text: '前置结果' } },
     v: 1,
     tendency: null,
     growth: { fileName: 'g.xlsx', daily: [{ date: '2026-12-01', net: 5 }] },
@@ -364,6 +366,7 @@ test('auto-merges disjoint field changes via readBaseJson across prep.json, imag
 
   const mergedIns = plan.mergedJson.get('insights.json')
   assert.deepEqual(mergedIns.tendency, localInsights.tendency)
+  assert.deepEqual(mergedIns.lessons, { ...localInsights.lessons, ...remoteInsights.lessons })
   assert.deepEqual(mergedIns.growth, remoteInsights.growth)
   assert.deepEqual(mergedIns.matches, { '2026-12-01|T1': 'a1', '2026-12-02|T2': 'a2' })
   assert.deepEqual(mergedIns.hooks, { '2026-12-01|T1': 'B' })

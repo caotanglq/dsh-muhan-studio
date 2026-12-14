@@ -77,6 +77,8 @@
   "files": [
     "bin",
     "src",
+    "client/article-score.js",
+    "client/review-model.js",
     "client/xhs-alpine-css.js",
     "client/xhs-notebook-css.js",
     "client/xhs-card-balance.js",

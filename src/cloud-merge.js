@@ -23,7 +23,7 @@ const PREP_EXTS = new Set(['png', 'jpg', 'gif', 'webp'])
 const INDEX_RESERVED_KEYS = new Set(['format', 'order', 'currentId', 'deleting'])
 const PREP_RESERVED_KEYS = new Set(['bags', 'notes'])
 const LIBRARY_RESERVED_KEYS = new Set(['assets'])
-const INSIGHTS_RESERVED_KEYS = new Set(['tendency', 'growth', 'matches', 'hooks', 'details', 'experiments'])
+const INSIGHTS_RESERVED_KEYS = new Set(['tendency', 'growth', 'matches', 'hooks', 'details', 'experiments', 'lessons', 'lessonImports'])
 
 const DEFAULT_IGNORE_CONFLICT_KEYS = new Set(['id', 'createdAt', 'updatedAt'])
 const DEFAULT_ATOMIC_OBJECT_KEYS = new Set(['parentRef', 'image', 'link'])
@@ -1310,6 +1310,9 @@ async function resolveInsightsEntity({
   const growthRes = threeWayValue(baseDoc?.growth ?? null, localDoc.growth ?? null, remoteDoc.growth ?? null)
   if (growthRes.conflict) needsConflictFile = true
 
+  const lessonImports = { ...localDoc.lessonImports, ...remoteDoc.lessonImports }
+  const lessonsRes = mergeKeyedDict(baseDoc?.lessons, localDoc.lessons, remoteDoc.lessons)
+  if (lessonsRes.conflict) needsConflictFile = true
   const matchesRes = mergeKeyedDict(baseDoc?.matches, localDoc.matches, remoteDoc.matches)
   if (matchesRes.conflict) needsConflictFile = true
 
@@ -1338,6 +1341,8 @@ async function resolveInsightsEntity({
     matches: matchesRes.merged,
     hooks: hooksRes.merged,
     details: detailsRes.merged,
+    ...(Object.keys(lessonImports).length ? { lessonImports } : {}),
+    ...(baseDoc?.lessons || localDoc.lessons || remoteDoc.lessons ? { lessons: lessonsRes.merged } : {}),
     experiments,
   }
 

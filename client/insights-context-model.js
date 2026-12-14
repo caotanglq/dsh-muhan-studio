@@ -22,7 +22,7 @@ export function buildDraftContext({ draftId, insights = null } = {}) {
   const details = list(insights?.details)
   const experiments = list(insights?.experiments).filter(item => item && typeof item === 'object' && text(item.action))
   const titleOf = key => text(details.find(item => item?.key === key)?.title)
-  const pick = item => ({ id: item.id, action: text(item.action), sourceKey: item.sourceKey, sourceTitle: titleOf(item.sourceKey) })
+  const pick = item => ({ id: item.id, action: text(item.action), sourceKey: item.sourceKey, sourceTitle: titleOf(item.sourceKey) || text(item.sourceTitle) })
 
   const attemptRows = experiments.filter(item => item.draftId === draftId && !item.result)
   const lessonRows = ['repeat', 'stop'].flatMap(result => experiments.filter(item => item.draftId !== draftId && item.result === result))

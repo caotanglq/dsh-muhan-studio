@@ -73,7 +73,7 @@ function AttemptItem({ item, from, onSeed, onJump }) {
     <div className="ws-ctx-actions">
       {overflowing || open ? <button type="button" className="ws-link" aria-expanded={open} onClick={() => setOpen(v => !v)}>{open ? '收起' : '展开'}</button> : null}
       <button type="button" className="ws-link" onClick={onSeed}>改稿时带上</button>
-      <button type="button" className="ws-link" onClick={onJump}>看原稿复盘</button>
+      {item.sourceKey && <button type="button" className="ws-link" onClick={onJump}>看原稿复盘</button>}
     </div>
   </li>
 }

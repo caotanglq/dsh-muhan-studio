@@ -7,7 +7,7 @@ const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '�
 const weekdayIndex = date => (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7
 const COMPARE = [['hook', '标题套路'], ['banner', '开头横幅'], ['skin', '正文皮肤']]
 
-export function Experiments({ experiments, details, drafts, onOpen }) {
+export function Experiments({ experiments, details, drafts, onOpen, renderPending }) {
   if (!experiments.length) return null
   return (
     <section className="ws-review-section" aria-labelledby="ws-review-exps-title">
@@ -26,7 +26,11 @@ export function Experiments({ experiments, details, drafts, onOpen }) {
           </>
           return <li key={item.id}>
             {source ? <button type="button" className="ws-review-line ws-calm-row" onClick={() => onOpen(source.key, 'score', null, item.id)}>{body}</button>
-              : <div className="ws-review-line">{body}</div>}
+               : item.sourceArticleKey && renderPending ? <details className="ws-review-diag">
+                <summary className="ws-review-line">{body}</summary>
+                <small>来自《{item.sourceTitle}》 · 待补原稿明细</small>
+                {renderPending(item)}
+              </details> : <div className="ws-review-line">{body}</div>}
           </li>
         })}
       </ul>
