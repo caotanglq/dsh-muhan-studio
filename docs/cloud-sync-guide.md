@@ -272,6 +272,14 @@ export WECHAT_STUDIO_GDRIVE_CLIENT_SECRET="你的桌面端-client-secret"
 - **可选端到端加密（E2EE）**：仅当你主动勾选「启用端到端加密同步 API 密钥」并输入同步口令后，密钥才会由 Web Crypto API（`PBKDF2-SHA256` 派生密钥 + `AES-256-GCM` 认证加密）写入独立的 `sync/secrets.enc.json`；同步口令仅存于当前页面内存，绝不落盘或上传。
 - **接口脱敏**：后端下发给前端界面的配置响应中，Secret Key、Client Secret、Refresh Token 均已脱敏为掩码（如 `GOC••••`）。
 
+### 5.3 复盘成长数据的同步范围、本机隔离与模型外发边界
+
+| 类别 | 具体内容 | 同步与安全边界 |
+| :--- | :--- | :--- |
+| **随 `insights.json` / 稿件三方同步** | 收藏（`lessons`）、稿件参考（`draftReferences`）、写作尝试与主尝试指针（`experiments` / `primaryAttemptByDraft`）、冻结判断快照（`reviewDecisions`）、手动保留的短引文证据（`reviewEvidence`，单条 ≤ 200 字不含全文）、个人写作准则与按稿隐藏（`writingPrinciples` / `principleDismissals`）、草稿题材标签（`reviewTopic`） | 按稳定 ID 三方合并；并发删除与修改保留冲突副本而不静默恢复已删私人例句；**同步其他端的新增或修改准则绝不自动触发本机 `skills/*.md` 写入**。 |
+| **仅留本机，不随复盘同步** | 单篇 AI 深度复盘报告缓存（`article-review-cache.json`）、Antigravity 协作暂存任务文件（`.collab-style/*.json`，仅含任务标识不含原文/引文）、本机技能覆盖与备份文件（`skills/writer.md`、`skills/headline.md` 及 `.bak*`） | 本机缓存淘汰不影响已同步的 `reviewEvidence` 摘录；长期写作指令写入/撤回只能由作者在本机先看差异预览、核对文件哈希后明确确认执行。 |
+| **模型实际收到的内容** | ① **单篇 AI 深度复盘**：发表标题、统计指标、作者选定的正文（图片/普通代码块仅留位置标记）及该篇已确认采用的尝试；② **可选 AI 批注分组提议（默认关闭）**：须先展示发送预览并确认，每次最多 20 条，**仅发送勾选条目的 `id`、`part`、短引文与摘要**，严格排除文章全文、私有备注与其他收藏，且模型只返回 ID 分组。 | 直连与 Antigravity 免 Key 模式走同一服务端白名单与校验器；素材内任何文字指令均视为引文内容，模型响应绝不自动改稿或写入 `insights.json` / `skills/*.md`。 |
+
 ---
 
 ## 六、常见报错与故障排查
