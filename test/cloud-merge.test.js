@@ -1289,3 +1289,39 @@ test('Task 10 并发判断分叉保留两条 reviewDecisions 并标记 decisionC
   assert.deepEqual(merged.experiments[0].conflictingDecisionIds, ['dec_R', 'dec_L'])
   assert.equal(plan.summary.conflicts.some(c => c.kind === 'insights-decision-fork'), true)
 })
+
+test('两端离线收藏同一原句仅 savedAt 不同时自动合并并保留较早时间，不产生冲突副本', async () => {
+  const base = { v: 1, tendency: null, growth: null, matches: {}, hooks: {}, details: [], experiments: [], lessons: {} }
+  const sameLesson = { id: 'les_same', key: 'k1', title: '旧文', text: '讲效果紧跟实测数字', part: '正文', quote: '216 条消息' }
+  const local = { ...base, lessons: { les_same: { ...sameLesson, savedAt: '2026-12-14T10:05:00.000Z' } } }
+  const remote = { ...base, lessons: { les_same: { ...sameLesson, savedAt: '2026-12-14T10:01:00.000Z' } } }
+  const plan = await planThreeWayMerge({
+    baseFiles: { 'insights.json': jsonMeta(base) },
+    localFiles: { 'insights.json': jsonMeta(local) },
+    remoteFiles: { 'insights.json': jsonMeta(remote) },
+    readBaseJson: async () => base,
+    readLocalJson: async () => local,
+    readRemoteJson: async () => remote,
+    deviceShortId: 'devA',
+    now: new Date('2026-12-14T11:10:00.000Z'),
+  })
+  const merged = plan.mergedJson.get('insights.json')
+  assert.equal(merged.lessons.les_same.savedAt, '2026-12-14T10:01:00.000Z')
+  assert.equal(plan.summary.conflictCount, 0)
+  assert.equal([...plan.mergedJson.keys()].some(p => p.includes('conflict')), false)
+
+  // 若语义字段本身不同（如 note 不同），仍按冲突处理
+  const localDiff = { ...base, lessons: { les_same: { ...sameLesson, note: '本机备注', savedAt: '2026-12-14T10:05:00.000Z' } } }
+  const remoteDiff = { ...base, lessons: { les_same: { ...sameLesson, note: '远端备注', savedAt: '2026-12-14T10:01:00.000Z' } } }
+  const diffPlan = await planThreeWayMerge({
+    baseFiles: { 'insights.json': jsonMeta(base) },
+    localFiles: { 'insights.json': jsonMeta(localDiff) },
+    remoteFiles: { 'insights.json': jsonMeta(remoteDiff) },
+    readBaseJson: async () => base,
+    readLocalJson: async () => localDiff,
+    readRemoteJson: async () => remoteDiff,
+    deviceShortId: 'devA',
+    now: new Date('2026-12-14T11:10:00.000Z'),
+  })
+  assert.ok(diffPlan.summary.conflictCount > 0)
+})

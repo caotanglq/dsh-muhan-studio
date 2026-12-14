@@ -2481,7 +2481,20 @@ export async function route(deps, req, res) {
           }
         }
         const draftChanged = Boolean(existing && (existing.draftId ?? null) !== draftId)
-        const result = existing && !draftChanged && existing.action === action ? body.result ?? null : null
+        const hasActiveDecision = Boolean(existing?.activeDecisionId)
+        const requestedResult = body.result === undefined ? (existing?.result ?? null) : (body.result ?? null)
+        if (hasActiveDecision) {
+          const actionChanged = existing.action !== action
+          const metricChanged = (existing.primaryMetric ?? null) !== primaryMetric
+          const partChanged = (existing.part ?? '') !== part
+          const resultChanged = requestedResult !== (existing.result ?? null)
+          if (draftChanged || actionChanged || metricChanged || partChanged || resultChanged) {
+            throw Object.assign(new Error('这条尝试已有生效判断，请先点击「重新打开判断」后再修改计划、关联稿件或结论'), { status: 409 })
+          }
+        }
+        const result = hasActiveDecision
+          ? existing.result
+          : (existing && !draftChanged && existing.action === action ? requestedResult : null)
         if (result != null && !Object.hasOwn(EXPERIMENT_RESULTS, result)) {
           throw Object.assign(new Error('请选一个有效结论'), { status: 400 })
         }

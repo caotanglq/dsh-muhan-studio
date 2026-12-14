@@ -1339,6 +1339,24 @@ test('Task 10 保存判断与不可变快照：服务端重算、拒假数字、
     post: { op: 'decision.save', payload: { ...savePayload, result: 'stop' } },
   }), { status: 409 })
 
+  // 存在活动判断时，旧保存路由不能改写计划正文、清零或替换 result（必须先走 decision.reopen）
+  await assert.rejects(insRequest(deps, 'insights/experiment', {
+    post: { id: exp.id, action: '偷改后的计划', draftId: d1.id, primaryMetric: 'reads7', result: null },
+  }), { status: 409 })
+  await assert.rejects(insRequest(deps, 'insights/experiment', {
+    post: { id: exp.id, action: exp.action, draftId: d1.id, primaryMetric: 'reads7', result: 'stop' },
+  }), { status: 409 })
+  // 仅更新允许字段（如保持原计划与原结论不变、切换 setPrimary）后，result / activeDecisionId / 快照保持完全一致
+  const untouchedCheck = await insRequest(deps, 'insights/experiment', {
+    post: { id: exp.id, action: exp.action, draftId: d1.id, primaryMetric: 'reads7', setPrimary: true },
+  })
+  assert.equal(untouchedCheck.experiments[0].result, 'repeat')
+  assert.equal(untouchedCheck.experiments[0].activeDecisionId, decId)
+  assert.equal(untouchedCheck.reviewDecisions[decId].result, 'repeat')
+  assert.equal(untouchedCheck.reviewDecisions[decId].action, exp.action)
+  // 刷新当前 revision 供后续 reopen 使用
+  saved1.experiments[0].revision = untouchedCheck.experiments[0].revision
+
   // 重导相同数值（仅 importedAt 变）：不标过时
   await insRequest(deps, 'insights/import?name=nxt-same.xls', { raw: makeWeekXls(artNxt.title, artNxt.publishedAt, 150, 8) })
   const afterSameReimport = await insRequest(deps, 'insights/data')

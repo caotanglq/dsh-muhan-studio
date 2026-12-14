@@ -368,7 +368,30 @@ function mergeBindingsThreeWay(baseBindings = [], localBindings = [], remoteBind
   return out
 }
 
-function mergeKeyedDict(baseDict, localDict, remoteDict, { preferDeleteOnConflict = false } = {}) {
+function stripSavedAt(value) {
+  if (!isPlainObject(value)) return value
+  const copy = {}
+  for (const [k, v] of Object.entries(value)) {
+    if (k !== 'savedAt') copy[k] = v
+  }
+  return copy
+}
+
+function mergeLessonValue(bVal, lVal, rVal) {
+  const res = threeWayValue(bVal, lVal, rVal)
+  if (!res.conflict || !isPlainObject(lVal) || !isPlainObject(rVal)) return res
+  // 两端离线收藏同一句（内容哈希 ID 相同），仅本机 savedAt 时间戳不同时自动合并，确定性保留较早的 savedAt。
+  if (!deepEqual(stripSavedAt(lVal), stripSavedAt(rVal))) return res
+  const lTime = typeof lVal.savedAt === 'string' && lVal.savedAt ? lVal.savedAt : ''
+  const rTime = typeof rVal.savedAt === 'string' && rVal.savedAt ? rVal.savedAt : ''
+  const earliest = lTime && rTime ? (lTime <= rTime ? lTime : rTime) : (lTime || rTime)
+  const merged = cloneValue(rVal)
+  if (earliest) merged.savedAt = earliest
+  else delete merged.savedAt
+  return { value: merged, conflict: false }
+}
+
+function mergeKeyedDict(baseDict, localDict, remoteDict, { preferDeleteOnConflict = false, mergeValue = threeWayValue } = {}) {
   const bMap = isPlainObject(baseDict) ? baseDict : {}
   const lMap = isPlainObject(localDict) ? localDict : {}
   const rMap = isPlainObject(remoteDict) ? remoteDict : {}
@@ -393,7 +416,7 @@ function mergeKeyedDict(baseDict, localDict, remoteDict, { preferDeleteOnConflic
         continue
       }
     }
-    const res = threeWayValue(bVal, lVal, rVal)
+    const res = mergeValue(bVal, lVal, rVal)
     if (res.conflict) conflict = true
     if (res.value !== undefined) merged[key] = res.value
   }
@@ -1350,7 +1373,10 @@ async function resolveInsightsEntity({
 
   const conflictPreserved = {}
   const lessonImports = { ...localDoc.lessonImports, ...remoteDoc.lessonImports }
-  const lessonsRes = mergeKeyedDict(baseDoc?.lessons, localDoc.lessons, remoteDoc.lessons, { preferDeleteOnConflict: true })
+  const lessonsRes = mergeKeyedDict(baseDoc?.lessons, localDoc.lessons, remoteDoc.lessons, {
+    preferDeleteOnConflict: true,
+    mergeValue: mergeLessonValue,
+  })
   if (lessonsRes.conflict) needsConflictFile = true
   if (Object.keys(lessonsRes.preserved).length) conflictPreserved.lessons = lessonsRes.preserved
   const matchesRes = mergeKeyedDict(baseDoc?.matches, localDoc.matches, remoteDoc.matches)

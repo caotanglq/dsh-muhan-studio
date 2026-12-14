@@ -94,18 +94,57 @@ export function buildDraftContext({ draftId, insights = null, draftTopic = '' } 
     || pinnedReferences.find(r => r.part && r.part !== '通用')?.part
     || ''
 
-  // 同一写法（同 lessonId 或同 methodId）最近结论为 stop 的收藏不再主动建议
-  const stoppedLessonIds = new Set()
-  const seenMethodLatest = new Map()
-  const seenLessonLatest = new Map()
-  for (const exp of experiments) {
-    if (exp.methodId && !seenMethodLatest.has(exp.methodId)) seenMethodLatest.set(exp.methodId, exp.result ?? null)
-    if (exp.lessonId && !seenLessonLatest.has(exp.lessonId)) seenLessonLatest.set(exp.lessonId, exp.result ?? null)
+  // 同一写法（同 lessonId 或同 methodId）最近一次「已判断」结论为 stop 的收藏不再主动建议：
+  // 忽略未判断（result 为空）或分叉待确认记录，按判断时间 decidedAt 降序（缺时间时按列表顺序兜底）。
+  const reviewDecisions = dict(insights?.reviewDecisions)
+  const decisionTimeByExp = new Map()
+  for (const dec of Object.values(reviewDecisions)) {
+    if (!dec || typeof dec !== 'object' || !dec.experimentId || typeof dec.decidedAt !== 'string') continue
+    const prev = decisionTimeByExp.get(dec.experimentId)
+    if (!prev || dec.decidedAt > prev) decisionTimeByExp.set(dec.experimentId, dec.decidedAt)
   }
-  for (const exp of experiments) {
-    if (!exp.lessonId) continue
-    const latest = (exp.methodId ? seenMethodLatest.get(exp.methodId) : undefined) ?? seenLessonLatest.get(exp.lessonId)
-    if (latest === 'stop') stoppedLessonIds.add(exp.lessonId)
+  const decidedAtOf = exp => {
+    const active = exp.activeDecisionId && Object.hasOwn(reviewDecisions, exp.activeDecisionId)
+      ? reviewDecisions[exp.activeDecisionId]
+      : null
+    if (typeof active?.decidedAt === 'string' && active.decidedAt) return active.decidedAt
+    if (typeof exp.decidedAt === 'string' && exp.decidedAt) return exp.decidedAt
+    return decisionTimeByExp.get(exp.id) ?? ''
+  }
+  const isNewerJudgment = (cand, cur) => {
+    if (!cur) return true
+    if (cand.decidedAt !== cur.decidedAt) return cand.decidedAt > cur.decidedAt
+    return cand.index < cur.index
+  }
+  const latestJudgedByMethod = new Map()
+  const latestJudgedByLesson = new Map()
+  const methodsByLesson = new Map()
+  experiments.forEach((exp, index) => {
+    if (exp.lessonId && exp.methodId) {
+      if (!methodsByLesson.has(exp.lessonId)) methodsByLesson.set(exp.lessonId, new Set())
+      methodsByLesson.get(exp.lessonId).add(exp.methodId)
+    }
+    if (!exp.result || exp.decisionConflict) return
+    const entry = { result: exp.result, decidedAt: decidedAtOf(exp), index }
+    if (exp.methodId && isNewerJudgment(entry, latestJudgedByMethod.get(exp.methodId))) {
+      latestJudgedByMethod.set(exp.methodId, entry)
+    }
+    if (exp.lessonId && isNewerJudgment(entry, latestJudgedByLesson.get(exp.lessonId))) {
+      latestJudgedByLesson.set(exp.lessonId, entry)
+    }
+  })
+  const stoppedLessonIds = new Set()
+  const lessonIdsInExps = new Set([
+    ...latestJudgedByLesson.keys(),
+    ...methodsByLesson.keys(),
+  ])
+  for (const lessonId of lessonIdsInExps) {
+    let best = latestJudgedByLesson.get(lessonId) ?? null
+    for (const methodId of methodsByLesson.get(lessonId) ?? []) {
+      const cand = latestJudgedByMethod.get(methodId)
+      if (cand && isNewerJudgment(cand, best)) best = cand
+    }
+    if (best?.result === 'stop') stoppedLessonIds.add(lessonId)
   }
   const excludedIds = new Set([
     ...pinnedReferences.map(r => r.id),

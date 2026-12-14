@@ -156,4 +156,40 @@ test('Task 7 可选的相关参考：同环节同题材优先、去重、排除�
   }
   const ctx = buildDraftContext({ draftId: 'a1', insights, draftTopic: '工具' })
   assert.deepEqual(ctx.suggestedReferences.map(r => r.id), ['l_same_topic', 'l_high_reads_other_topic'])
+
+  // 回归：待判断再试（result: null）排在更早的 stop 之前时，仍按最近已判断结论 stop 排除
+  const withPendingRetry = {
+    ...insights,
+    experiments: [
+      { id: 'e_cur', sourceKey: 'd_tool', action: '首段直接给截图', draftId: 'a1', part: '开头', result: null },
+      { id: 'e_retry_pending', sourceKey: 'd_tool', action: '再试一次（待判断）', draftId: 'a2', lessonId: 'l_stop', methodId: 'm_stop', result: null },
+      { id: 'e_stop', sourceKey: 'd_tool', action: '已停用写法', draftId: 'old', lessonId: 'l_stop', methodId: 'm_stop', result: 'stop', activeDecisionId: 'dec_stop' },
+    ],
+    reviewDecisions: {
+      dec_stop: { id: 'dec_stop', experimentId: 'e_stop', result: 'stop', decidedAt: '2026-12-01T10:00:00Z' },
+    },
+  }
+  const ctxRetry = buildDraftContext({ draftId: 'a1', insights: withPendingRetry, draftTopic: '工具' })
+  assert.equal(ctxRetry.suggestedReferences.some(r => r.id === 'l_stop'), false)
+
+  // 回归：按 decidedAt 判断最近结论，不按数组顺序误判
+  const byDecidedAt = {
+    ...insights,
+    experiments: [
+      { id: 'e_cur', sourceKey: 'd_tool', action: '首段直接给截图', draftId: 'a1', part: '开头', result: null },
+      // 数组排在前面，但判断时间更早（repeat）
+      { id: 'e_earlier_repeat', sourceKey: 'd_tool', action: '旧再试', draftId: 'a2', lessonId: 'l_stop', methodId: 'm_stop', result: 'repeat', activeDecisionId: 'dec_old' },
+      // 数组排在后面，但判断时间更晚（stop）
+      { id: 'e_later_stop', sourceKey: 'd_tool', action: '新停用', draftId: 'a3', lessonId: 'l_stop', methodId: 'm_stop', result: 'stop', activeDecisionId: 'dec_new' },
+    ],
+    reviewDecisions: {
+      dec_old: { id: 'dec_old', experimentId: 'e_earlier_repeat', result: 'repeat', decidedAt: '2026-12-01T10:00:00Z' },
+      dec_new: { id: 'dec_new', experimentId: 'e_later_stop', result: 'stop', decidedAt: '2026-12-05T10:00:00Z' },
+    },
+  }
+  assert.equal(buildDraftContext({ draftId: 'a1', insights: byDecidedAt, draftTopic: '工具' }).suggestedReferences.some(r => r.id === 'l_stop'), false)
+
+  // 当更晚的判断是 repeat 时，重新允许出现在建议中
+  byDecidedAt.reviewDecisions.dec_old.decidedAt = '2026-12-08T10:00:00Z'
+  assert.equal(buildDraftContext({ draftId: 'a1', insights: byDecidedAt, draftTopic: '工具' }).suggestedReferences.some(r => r.id === 'l_stop'), true)
 })

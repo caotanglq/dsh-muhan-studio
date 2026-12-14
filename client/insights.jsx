@@ -214,6 +214,7 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
     || (primaryMetric || null) !== (experiment?.primaryMetric ?? null)
     || primaryChanged
   const save = async result => {
+    const nextResult = result !== undefined ? result : (experiment?.result ?? null)
     if (await saveInsightExperiment({
       id: experiment?.id,
       requestId: !experiment ? requestIdRef.current : undefined,
@@ -223,7 +224,7 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
       draftId: draftId || null,
       primaryMetric: primaryMetric || null,
       setPrimary: existingPrimary ? setPrimary : undefined,
-      result,
+      result: nextResult,
     })) {
       setSaved(true)
       onSaved?.()
@@ -332,18 +333,21 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
   return <div className="ws-ins-experiment" ref={cardRef} tabIndex={-1}>
     {experiment ? <div className="ws-ins-block-head"><strong>已记录的尝试</strong><span className="ws-ins-highlight-label">{status}</span></div>
       : <p className="ws-muted ws-small">先记下一个具体改法。关联新稿并补齐两篇的单篇明细后，可对比首周阅读与分享。</p>}
-    <form onSubmit={event => { event.preventDefault(); void save(null) }}>
-      <label>下一篇试什么 <textarea ref={actionRef} rows={2} maxLength={300} required value={action}
+    <form onSubmit={event => { event.preventDefault(); void save(experiment?.result ?? null) }}>
+      <label>下一篇试什么 <textarea ref={actionRef} rows={2} maxLength={300} required value={action} disabled={Boolean(experiment?.activeDecisionId)}
         placeholder="例如：同类实测的首屏先放结果截图，把背景放到后面" onChange={event => setAction(event.target.value)} /></label>
-      <label>主要观察指标 <select value={primaryMetric} onChange={event => setPrimaryMetric(event.target.value)}>
+      <label>主要观察指标 <select value={primaryMetric} disabled={Boolean(experiment?.activeDecisionId)} onChange={event => setPrimaryMetric(event.target.value)}>
         <option value="">暂不指定</option>
         {PRIMARY_METRICS.map(id => <option key={id} value={id}>{PRIMARY_METRIC_LABELS[id]}</option>)}
       </select></label>
-      <label>关联下一篇稿件 <select value={draftId} onChange={event => setDraftId(event.target.value)}>
+      <label>关联下一篇稿件 <select value={draftId} disabled={Boolean(experiment?.activeDecisionId)} onChange={event => setDraftId(event.target.value)}>
         <option value="">稍后关联</option>
         {draftId && !savedDraft ? <option value={draftId} disabled>稿件已不可用</option> : null}
         {drafts.filter(draft => draft.id !== source?.draftId).map(draft => <option key={draft.id} value={draft.id}>{draft.title}</option>)}
       </select></label>
+      {experiment?.activeDecisionId ? (
+        <p className="ws-muted ws-small">这条尝试已有生效判断；如需修改改法、指标或关联稿件，请先点下方「重新打开判断」。</p>
+      ) : null}
       {existingPrimary ? (
         <fieldset className="ws-ins-primary-choice">
           <legend className="ws-muted ws-small">这篇稿已有重点尝试「{existingPrimary.action.slice(0, 32)}{existingPrimary.action.length > 32 ? '…' : ''}」</legend>
