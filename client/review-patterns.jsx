@@ -1,6 +1,7 @@
 // 复盘页下半部分：写作尝试列表、整体规律（规则 / 写法对比 / 哪天发更好）。
 import React from 'react'
 import { MIN_POOL, experimentProgress, patternProgress } from './review-model.js'
+import { ReviewMethods } from './review-methods.jsx'
 
 const fmt = n => Number(n ?? 0).toLocaleString('zh-CN')
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
@@ -111,13 +112,14 @@ function Weekdays({ rows }) {
   )
 }
 
-export function Patterns({ insights, filter, onPick, onPreviewRule, pending }) {
+export function Patterns({ insights, filter, onPick, onPreviewRule, onOpenArticle = null, pending }) {
   return (
     <section className="ws-review-section" aria-labelledby="ws-review-patterns-title">
       <div className="ws-review-head">
         <h2 id="ws-review-patterns-title">整体规律</h2>
         <span className="ws-review-head-hint">每种写法攒够 {insights.minSample} 篇才下结论</span>
       </div>
+      <ReviewMethods insights={insights} pending={pending} onOpenArticle={onOpenArticle} />
       {insights.rulesInsufficient ? <>
         <p className="ws-review-note">还看不出哪种写法更好。标完下面任意一项，够样本就会出结论。</p>
         <ul className="ws-review-progress">

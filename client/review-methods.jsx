@@ -1,0 +1,470 @@
+// 复盘 → 整体规律 → 「我的写法」：跨篇手选证据、例外反例、主动尝试统计（零模型依赖可独立运行）。
+import React from 'react'
+import { summarizeMethodEvidence, summarizeNoteEvidence } from '../src/review-growth/evidence.js'
+import { fetchGrowthCandidates, mutateGrowth } from './state.js'
+
+const WINDOW_MODES = [['90', '近 90 天'], ['all', '全部']]
+
+export function ReviewMethods({ insights, pending, onOpenArticle = null, principlesSlot = null, onInvitePrinciple = null }) {
+  const [windowMode, setWindowMode] = React.useState('90')
+  const [topicFilter, setTopicFilter] = React.useState('')
+  const [expanded, setExpanded] = React.useState(false)
+  const [workbenchOpen, setWorkbenchOpen] = React.useState(false)
+  const [candData, setCandData] = React.useState(null)
+  const [loadingCands, setLoadingCands] = React.useState(false)
+  const [selectedArticles, setSelectedArticles] = React.useState(() => new Set())
+  const [draftLabel, setDraftLabel] = React.useState('')
+  const [draftSide, setDraftSide] = React.useState('support')
+  const [excerptEdits, setExcerptEdits] = React.useState({})
+  const [editingEvId, setEditingEvId] = React.useState(null)
+  const [editEvLabel, setEditEvLabel] = React.useState('')
+  const [editEvSide, setEditEvSide] = React.useState('support')
+  const reqSeqRef = React.useRef(0)
+
+  const reviewEvidence = insights?.reviewEvidence ?? {}
+  const existingLabels = React.useMemo(
+    () => [...new Set(Object.values(reviewEvidence).map(e => String(e?.label ?? '').trim()).filter(Boolean))],
+    [reviewEvidence],
+  )
+  const rangeOverride = windowMode === 'all' ? { from: '0000-01-01', to: '9999-12-31' } : null
+
+  const methodSum = React.useMemo(
+    () => summarizeMethodEvidence({
+      experiments: insights?.experiments ?? [],
+      reviewDecisions: insights?.reviewDecisions ?? {},
+      articles: insights?.articles ?? [],
+      details: insights?.details ?? [],
+      drafts: insights?.drafts ?? [],
+      range: rangeOverride,
+      topic: topicFilter,
+    }),
+    [insights, rangeOverride, topicFilter],
+  )
+  const noteSum = React.useMemo(
+    () => summarizeNoteEvidence({
+      reviewEvidence,
+      range: rangeOverride,
+      topic: topicFilter,
+    }),
+    [reviewEvidence, rangeOverride, topicFilter],
+  )
+
+  const loadCandidates = React.useCallback(async () => {
+    const seq = ++reqSeqRef.current
+    setLoadingCands(true)
+    const res = await fetchGrowthCandidates()
+    if (seq !== reqSeqRef.current) return
+    setLoadingCands(false)
+    if (res) setCandData(res)
+  }, [])
+
+  React.useEffect(() => {
+    if (workbenchOpen) void loadCandidates()
+  }, [workbenchOpen, loadCandidates])
+
+  const openWorkbench = () => setWorkbenchOpen(v => !v)
+  const toggleArticleSelect = key => setSelectedArticles(prev => {
+    const next = new Set(prev)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
+
+  const activeWindow = noteSum.window || methodSum.window
+  const windowLabel = windowMode === 'all'
+    ? '全部已发表文章'
+    : (activeWindow ? `${activeWindow.from} 至 ${activeWindow.to}（近 90 天）` : '暂无有效发表日期')
+
+  const topRecurring = noteSum.patterns.find(p => p.recurring) ?? null
+  const topInvited = methodSum.methods.find(m => m.counts.invite) ?? null
+  const allExceptions = noteSum.patterns.flatMap(p => p.exception.map(ev => ({ ...ev, groupLabel: p.label })))
+
+  // 按文章归组本机候选（四步：选文 -> 确认短句 -> 手动归组 -> 核对例外）
+  const candArticles = React.useMemo(() => {
+    const map = new Map()
+    for (const c of candData?.candidates ?? []) {
+      if (topicFilter && String(c.topic ?? '').trim() !== topicFilter) continue
+      if (windowMode === '90' && activeWindow && c.publishedAt && (c.publishedAt < activeWindow.from || c.publishedAt > activeWindow.to)) continue
+      if (!map.has(c.articleKey)) {
+        map.set(c.articleKey, {
+          articleKey: c.articleKey,
+          title: c.title,
+          publishedAt: c.publishedAt,
+          topic: c.topic,
+          sourceType: c.sourceType,
+          notes: [],
+        })
+      }
+      map.get(c.articleKey).notes.push(c)
+    }
+    return [...map.values()].sort((a, b) => String(b.publishedAt ?? '').localeCompare(String(a.publishedAt ?? '')))
+  }, [candData, topicFilter, windowMode, activeWindow])
+
+  const visibleNotes = React.useMemo(
+    () => candArticles.filter(a => selectedArticles.has(a.articleKey)).flatMap(a => a.notes),
+    [candArticles, selectedArticles],
+  )
+
+  const keepNote = async note => {
+    const cleanLabel = draftLabel.trim()
+    if (!cleanLabel) return
+    const key = `${note.articleKey}:${note.noteIndex}`
+    const excerpt = excerptEdits[key] !== undefined ? excerptEdits[key] : (note.quote.length > 200 ? note.quote.slice(0, 200) : undefined)
+    const ok = await mutateGrowth('evidence.keep', {
+      articleKey: note.articleKey,
+      version: note.reportVersion,
+      noteIndex: note.noteIndex,
+      label: cleanLabel,
+      side: draftSide,
+      ...(excerpt !== undefined ? { excerpt } : {}),
+    })
+    if (ok) void loadCandidates()
+  }
+
+  const saveEvidenceEdit = async ev => {
+    const ok = await mutateGrowth('evidence.update', {
+      id: ev.id,
+      label: editEvLabel,
+      side: editEvSide,
+      expectedRevision: ev.revision ?? 0,
+    })
+    if (ok) setEditingEvId(null)
+  }
+
+  const counts = candData?.counts ?? null
+  const excludedParts = counts ? [
+    counts.dataOnly ? `仅数据报告 ${counts.dataOnly} 份` : '',
+    counts.textStale ? `正文已改失效 ${counts.textStale} 份` : '',
+    counts.checkOnly ? `核对项 ${counts.checkOnly} 条` : '',
+  ].filter(Boolean) : []
+
+  const topicOptions = insights?.topicOptions ?? []
+
+  return (
+    <div className="ws-methods-panel" aria-label="我的写法">
+      <div className="ws-methods-head">
+        <div>
+          <h3 className="ws-review-sub">我的写法</h3>
+          <p className="ws-muted ws-small">统计范围：{windowLabel}{topicFilter ? ` · 题材：${topicFilter}` : ''}（独立于复盘页顶部筛选）</p>
+        </div>
+        <div className="ws-methods-toolbar">
+          <div className="ws-tabs" role="group" aria-label="我的写法统计范围">
+            {WINDOW_MODES.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={windowMode === id ? 'is-on' : ''}
+                aria-pressed={windowMode === id}
+                onClick={() => {
+                  reqSeqRef.current += 1
+                  setWindowMode(id)
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {topicOptions.length ? (
+            <select
+              aria-label="按题材筛选写法证据"
+              value={topicFilter}
+              onChange={e => {
+                reqSeqRef.current += 1
+                setTopicFilter(e.target.value)
+              }}
+            >
+              <option value="">全部题材</option>
+              {topicOptions.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+          ) : null}
+          <button type="button" className="ws-review-btn" aria-expanded={workbenchOpen} onClick={openWorkbench}>
+            {workbenchOpen ? '收起回看多篇' : '回看多篇'}
+          </button>
+        </div>
+      </div>
+
+      {/* 首屏只突出一条最值得复查的观察；证据不足时只给平静的手选入口 */}
+      {topRecurring ? (
+        <div className="ws-methods-hero">
+          <span className="ws-ctx-part">反复出现</span>
+          <p><strong>{topRecurring.part ? `${topRecurring.part} · ` : ''}{topRecurring.label}</strong></p>
+          <p className="ws-muted ws-small">
+            在你已整理的样本里，有 {topRecurring.supportCount} 篇独立文章支持这条观察
+            {topRecurring.exceptionCount ? `，另有 ${topRecurring.exceptionCount} 篇标为例外` : ''}。
+            {excludedParts.length ? `已排除：${excludedParts.join('、')}。` : ''}
+          </p>
+          <div className="ws-review-diag-actions">
+            <button type="button" className="ws-link" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
+              {expanded ? '收起原句与例外' : '展开看原句与例外'}
+            </button>
+            {onInvitePrinciple ? (
+              <button
+                type="button"
+                className="ws-link"
+                onClick={() => onInvitePrinciple({
+                  name: topRecurring.label,
+                  action: topRecurring.label,
+                  scope: topicFilter || topRecurring.support[0]?.topic || '',
+                  evidenceIds: [...topRecurring.support, ...topRecurring.exception].map(e => e.id),
+                })}
+              >
+                整理成个人准则
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : topInvited ? (
+        <div className="ws-methods-hero">
+          <span className="ws-ctx-part">多次验证</span>
+          <p><strong>{topInvited.action}</strong></p>
+          <p className="ws-muted ws-small">
+            在 {topInvited.counts.used} 篇独立发表稿中确认采用，{topInvited.counts.repeat} 次作者选择值得再试
+            （其中数据对照 {topInvited.counts.measured} 篇、作者自评 {topInvited.selfCount} 篇
+            {topInvited.stopCount ? `、另有 ${topInvited.stopCount} 篇反对记录` : ''}）。
+          </p>
+          <div className="ws-review-diag-actions">
+            <button type="button" className="ws-link" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
+              {expanded ? '收起详细记录' : '展开查看记录'}
+            </button>
+            {onInvitePrinciple ? (
+              <button
+                type="button"
+                className="ws-link"
+                onClick={() => onInvitePrinciple({
+                  name: topInvited.action.slice(0, 24),
+                  action: topInvited.action,
+                  scope: topicFilter || topInvited.records.find(r => r.topic)?.topic || '',
+                  evidenceIds: [],
+                })}
+              >
+                邀请整理为准则
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <p className="ws-muted ws-small">
+          目前独立样本还不够自动归纳（支持文章满 3 篇或独立新稿试用满 3 篇且 2 次再试才会主动提醒）。你可以随时点「回看多篇」手动整理自己的批注和例外。
+        </p>
+      )}
+
+      {/* 展开区按：经常出现 / 例外 / 我试过什么 排序 */}
+      {(expanded || (!topRecurring && !topInvited && (noteSum.patterns.length > 0 || methodSum.methods.length > 0))) ? (
+        <div className="ws-methods-groups">
+          {noteSum.patterns.length ? (
+            <section className="ws-methods-group" aria-label="经常出现">
+              <h4>经常出现（按作者手选标签统计）</h4>
+              <ul className="ws-review-lines">
+                {noteSum.patterns.map(group => (
+                  <li key={group.id} className="ws-methods-pattern-card">
+                    <div className="ws-ins-block-head">
+                      <strong>{group.part ? `${group.part} · ` : ''}{group.label}</strong>
+                      <span className="ws-muted ws-small">
+                        {group.recurring ? '反复出现 · ' : ''}支持 {group.supportCount} 篇{group.exceptionCount ? ` · 例外 ${group.exceptionCount} 篇` : ''}
+                      </span>
+                    </div>
+                    <ul className="ws-methods-ev-list">
+                      {group.support.map(ev => (
+                        <li key={ev.id} className="ws-methods-ev-row">
+                          <div className="ws-methods-ev-meta">
+                            <strong>《{ev.title || '未命名'}》</strong>
+                            <span className="ws-muted ws-small">
+                              {[ev.sourceType || '留存摘录', ev.publishedAt, ev.topic].filter(Boolean).join(' · ')}
+                            </span>
+                          </div>
+                          <blockquote className="ws-methods-excerpt">{ev.quote}</blockquote>
+                          {editingEvId === ev.id ? (
+                            <form className="ws-ctx-actual-form" onSubmit={e => { e.preventDefault(); void saveEvidenceEdit(ev) }}>
+                              <input type="text" maxLength={80} value={editEvLabel} onChange={e => setEditEvLabel(e.target.value)} placeholder="归组标签（改同名可合并，改新名可拆分）" />
+                              <select value={editEvSide} onChange={e => setEditEvSide(e.target.value)}>
+                                <option value="support">经常出现（支持）</option>
+                                <option value="exception">例外（反例）</option>
+                              </select>
+                              <button type="submit" className="ws-link" disabled={Boolean(pending)}>保存</button>
+                              <button type="button" className="ws-link" onClick={() => setEditingEvId(null)}>取消</button>
+                            </form>
+                          ) : (
+                            <div className="ws-review-diag-actions">
+                              <button type="button" className="ws-link" disabled={Boolean(pending)}
+                                onClick={() => { setEditingEvId(ev.id); setEditEvLabel(ev.label ?? ''); setEditEvSide(ev.side ?? 'support') }}>改组 / 拆分</button>
+                              <button type="button" className="ws-link" disabled={Boolean(pending)}
+                                onClick={() => void mutateGrowth('evidence.update', { id: ev.id, side: 'exception', expectedRevision: ev.revision ?? 0 })}>改标为例外</button>
+                              <button type="button" className="ws-link" disabled={Boolean(pending)}
+                                onClick={() => void mutateGrowth('evidence.delete', { id: ev.id })}>移除</button>
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {allExceptions.length ? (
+            <section className="ws-methods-group" aria-label="例外">
+              <h4>例外（反例记录）</h4>
+              <ul className="ws-methods-ev-list">
+                {allExceptions.map(ev => (
+                  <li key={ev.id} className="ws-methods-ev-row">
+                    <div className="ws-methods-ev-meta">
+                      <span className="ws-ctx-part">例外 · {ev.groupLabel}</span>
+                      <strong>《{ev.title || '未命名'}》</strong>
+                      <span className="ws-muted ws-small">{[ev.sourceType || '留存摘录', ev.publishedAt].filter(Boolean).join(' · ')}</span>
+                    </div>
+                    <blockquote className="ws-methods-excerpt">{ev.quote}</blockquote>
+                    <div className="ws-review-diag-actions">
+                      <button type="button" className="ws-link" disabled={Boolean(pending)}
+                        onClick={() => void mutateGrowth('evidence.update', { id: ev.id, side: 'support', expectedRevision: ev.revision ?? 0 })}>改回经常出现</button>
+                      <button type="button" className="ws-link" disabled={Boolean(pending)}
+                        onClick={() => void mutateGrowth('evidence.delete', { id: ev.id })}>移除</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+
+          {methodSum.methods.length ? (
+            <section className="ws-methods-group" aria-label="我试过什么">
+              <h4>我试过什么（按独立发表稿去重）</h4>
+              <ul className="ws-methods-ev-list">
+                {methodSum.methods.map(m => (
+                  <li key={m.methodId} className="ws-methods-ev-row">
+                    <div className="ws-ins-block-head">
+                      <strong>{m.action}</strong>
+                      <span className="ws-muted ws-small">
+                        采用 {m.counts.used} 篇 · 值得再试 {m.counts.repeat} 次 · 数据对照 {m.counts.measured} 篇 · 自评 {m.selfCount} 篇
+                        {m.stopCount ? ` · 到此为止 ${m.stopCount} 篇` : ''}
+                      </span>
+                    </div>
+                    {m.records.map(r => (
+                      <p key={r.experimentId} className="ws-muted ws-small">
+                        《{r.targetTitle}》（{r.publishedAt}）· 实际：{r.actual}
+                        {r.result ? ` · 判断：${r.result === 'repeat' ? '值得再试' : r.result === 'stop' ? '到此为止' : '继续观察'}` : ' · 待判断'}
+                      </p>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* 回看多篇：四步手选工作台（不调用任何模型） */}
+      {workbenchOpen ? (
+        <div className="ws-methods-workbench" aria-label="回看多篇工作台">
+          <div className="ws-ins-block-head">
+            <strong>回看多篇（纯本地手选，不发送全文或调用模型）</strong>
+            <button type="button" className="ws-link" disabled={loadingCands} onClick={() => void loadCandidates()}>
+              {loadingCands ? '读取中…' : '刷新本机批注'}
+            </button>
+          </div>
+          {loadingCands && !candData ? <p className="ws-muted ws-small">正在扫描本机已生成的单篇复盘批注…</p> : null}
+          {candData ? <>
+            <div className="ws-methods-step">
+              <strong>1. 选文（已有可用文本复盘 {candArticles.length} 篇）</strong>
+              {candArticles.length ? (
+                <ul className="ws-methods-pick-articles">
+                  {candArticles.map(art => (
+                    <li key={art.articleKey}>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={selectedArticles.has(art.articleKey)}
+                          onChange={() => toggleArticleSelect(art.articleKey)}
+                        />
+                        <span>《{art.title}》</span>
+                        <small className="ws-muted">{[art.publishedAt, art.topic, `${art.notes.length} 条批注`].filter(Boolean).join(' · ')}</small>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="ws-muted ws-small">当前范围内还没有可用的本机文本复盘批注。</p>}
+              {candData.missingReviewArticles?.length ? (
+                <details className="ws-ctx-more">
+                  <summary>尚未生成文本复盘的文章（{candData.missingReviewArticles.length} 篇）</summary>
+                  <ul className="ws-methods-pick-articles">
+                    {candData.missingReviewArticles.slice(0, 12).map(art => (
+                      <li key={art.key}>
+                        <span>《{art.title}》</span>
+                        <small className="ws-muted">{art.publishedAt}</small>
+                        {onOpenArticle ? (
+                          <button type="button" className="ws-link" onClick={() => onOpenArticle(art.key)}>去补跑单篇复盘</button>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+            </div>
+
+            {visibleNotes.length ? (
+              <div className="ws-methods-step">
+                <strong>2–4. 确认短句、填归组标签并标明「支持 / 例外」</strong>
+                <div className="ws-ctx-actual-form">
+                  <input
+                    type="text"
+                    maxLength={80}
+                    list="ws-methods-label-list"
+                    value={draftLabel}
+                    placeholder="填写归组标签（如：背景铺垫过长 / 开头直接给实测）"
+                    onChange={e => setDraftLabel(e.target.value)}
+                  />
+                  <datalist id="ws-methods-label-list">
+                    {existingLabels.map(l => <option key={l} value={l} />)}
+                  </datalist>
+                  <select aria-label="归类立场" value={draftSide} onChange={e => setDraftSide(e.target.value)}>
+                    <option value="support">经常出现（支持）</option>
+                    <option value="exception">例外（反例）</option>
+                  </select>
+                </div>
+                <ul className="ws-methods-ev-list">
+                  {visibleNotes.map(note => {
+                    const nKey = `${note.articleKey}:${note.noteIndex}`
+                    const over = note.quote.length > 200
+                    return (
+                      <li key={nKey} className="ws-methods-ev-row">
+                        <div className="ws-methods-ev-meta">
+                          <span className="ws-ctx-part">{note.part} · {note.decision}</span>
+                          <strong>《{note.title}》</strong>
+                          <small className="ws-muted">{note.summary}</small>
+                        </div>
+                        <blockquote className="ws-methods-excerpt">{note.quote}</blockquote>
+                        {over ? (
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={excerptEdits[nKey] ?? note.quote.slice(0, 200)}
+                            onChange={e => setExcerptEdits(prev => ({ ...prev, [nKey]: e.target.value }))}
+                            placeholder="原句超 200 字，请截取连续片段"
+                          />
+                        ) : null}
+                        <div className="ws-review-diag-actions">
+                          <button
+                            type="button"
+                            className="ws-link"
+                            disabled={Boolean(pending) || !draftLabel.trim()}
+                            onClick={() => void keepNote(note)}
+                          >
+                            保留到「{draftLabel.trim() || '先填标签'}」（{draftSide === 'exception' ? '例外' : '支持'}）
+                          </button>
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ) : selectedArticles.size === 0 ? (
+              <p className="ws-muted ws-small">请先在上面勾选至少一篇文章，确认要保留的短句后再归组。</p>
+            ) : null}
+          </> : null}
+        </div>
+      ) : null}
+
+      {principlesSlot}
+    </div>
+  )
+}

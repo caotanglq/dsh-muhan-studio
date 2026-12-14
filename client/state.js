@@ -1473,6 +1473,23 @@ export const saveInsightExperiment = experiment => insightsMutate('insights/expe
 export const setInsightHook = (key, hook) => insightsMutate('insights/hook', { key, hook })
 export const mutateGrowth = (op, payload) => insightsMutate('insights/growth', { op, payload })
 
+/** 只读读取本机跨篇复盘候选与已同步证据；不传给 acceptInsights，不触发模型。 */
+export async function fetchGrowthCandidates(preferredVersions = null) {
+  try {
+    if (preferredVersions && Object.keys(preferredVersions).length) {
+      return await request('insights/growth-candidates', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ preferredVersions }),
+      })
+    }
+    return await request('insights/growth-candidates')
+  } catch (err) {
+    toast(err.message, true)
+    return null
+  }
+}
+
 export async function previewInsightRule(ruleId) {
   const range = snap.insightsRange
   setState({ pending: 'insights/rule-preview' })

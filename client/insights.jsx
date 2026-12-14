@@ -960,7 +960,7 @@ export function InsightsView() {
 
       <Experiments experiments={experiments} details={details} drafts={insights.drafts} onOpen={openDetail} focusedExperimentId={focusedExperimentId}
         renderPending={item => <ExperimentCard experiment={item} source={{ draftId: insights.articles.find(a => a.key === item.sourceArticleKey)?.articleId }} details={details} drafts={insights.drafts} experiments={experiments} primaryAttemptByDraft={insights.primaryAttemptByDraft ?? {}} reviewDecisions={insights.reviewDecisions ?? {}} pending={pending} />} />
-      {tendency ? <Patterns insights={insights} filter={filter} onPick={pick} onPreviewRule={previewInsightRule} pending={pending} /> : null}
+      {tendency ? <Patterns insights={insights} filter={filter} onPick={pick} onPreviewRule={previewInsightRule} onOpenArticle={key => { setOpenKey(key); document.getElementById('ws-review-articles-title')?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' }) }} pending={pending} /> : null}
       <div className="ws-review-folds">
         {growth ? <details className="ws-review-fold">
           <summary>用户增长 <span aria-hidden="true">›</span></summary>
