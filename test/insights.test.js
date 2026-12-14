@@ -884,3 +884,32 @@ test('Task 4 主尝试创建、幂等去重、换重点保留原计划、保留�
   assert.equal(moved.primaryAttemptByDraft[d1.id], undefined)
   assert.equal(moved.primaryAttemptByDraft[d2.id], exp2.id)
 })
+
+test('Task 5 未发表稿 reviewTopic 题材标签读写、与明细双向补齐，及初稿/拟标题可选带入改法', async () => {
+  const { route } = await import('../src/host.js')
+  const { getCollabPrompt } = await import('../antigravity/collab.mjs')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-growth-t5-')))
+  const draft = { ...matchedDrafts()[0], id: 'draft_t5', reviewTopic: '' }
+  await store.update(s => { s.articles.push(draft) })
+  const deps = { ...insDeps(store), route }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key, title } = view0.articles.find(r => r.matched)
+  await deps.insightsStore.update(s => {
+    s.details = [{ key: 'det1', title, articleKey: key, importedAt: '2026-12-14', daily: [] }]
+  })
+
+  // 在稿面写 reviewTopic -> 自动补齐空缺的 detail.topic，并进入 topicOptions
+  await insRequest(deps, 'articles/review-topic', { post: { id: draft.id, reviewTopic: '  工具   实测 ' } })
+  const afterSet = await insRequest(deps, 'insights/data')
+  assert.equal(afterSet.drafts.find(d => d.id === draft.id).reviewTopic, '工具 实测')
+  assert.equal(afterSet.details[0].topic, '工具 实测')
+  assert.ok(afterSet.topicOptions.includes('工具 实测'))
+
+  // Antigravity 协作：draft 与 titles 可选携带 attemptNote，未传不注入
+  const plainDraft = await getCollabPrompt({ store, root: store.root, task: 'draft', params: { title: '测试题', brief: '素材' } })
+  assert.doesNotMatch(plainDraft.user, /本次写作要试的改法/)
+  const withDraftNote = await getCollabPrompt({ store, root: store.root, task: 'draft', params: { title: '测试题', brief: '素材', attemptNote: '首段放结果截图' } })
+  assert.match(withDraftNote.user, /首段放结果截图/)
+  const withTitleNote = await getCollabPrompt({ store, root: store.root, task: 'titles', articleId: draft.id, params: { attemptNote: '标题前半句给数字' } })
+  assert.match(withTitleNote.user, /标题前半句给数字/)
+})

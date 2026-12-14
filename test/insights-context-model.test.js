@@ -94,3 +94,38 @@ test('残缺数据：缺字段的明细和空条目不抛错', () => {
 test('填入对话框的前缀文案固定', () => {
   assert.equal(CONTEXT_SEED_PREFIX, '按复盘里记下的改法调整本篇：')
 })
+
+test('Task 5 只有收藏参考也能出卡，主尝试排第一，隐藏项不进可选收藏', () => {
+  const insights = {
+    details: [],
+    experiments: [attempt('e1', 'src', 'a1', null, '第一条'), attempt('e2', 'src', 'a1', null, '主尝试')],
+    primaryAttemptByDraft: { a1: 'e2' },
+    savedLessons: {
+      l1: { id: 'l1', key: 'k1', title: '旧文一', part: '正文', text: '讲效果紧跟实测数字', quote: '216 条消息' },
+      l2: { id: 'l2', key: 'k2', title: '旧文二', part: '', text: '短句收尾', quote: '' },
+    },
+    draftReferences: {
+      '["a1","l1"]': { draftId: 'a1', lessonId: 'l1', state: 'pinned', revision: 1 },
+      '["a1","l2"]': { draftId: 'a1', lessonId: 'l2', state: 'hidden', revision: 1 },
+    },
+  }
+  const ctx = buildDraftContext({ draftId: 'a1', insights })
+  assert.equal(ctx.attempts[0].id, 'e2')
+  assert.equal(ctx.primaryAttemptId, 'e2')
+  assert.equal(ctx.pinnedReferences.length, 1)
+  assert.equal(ctx.pinnedReferences[0].quote, '216 条消息')
+  assert.deepEqual(ctx.pickableLessons.map(x => x.id), ['l1'])
+
+  // 没有任何尝试和结论、只有一条 pinned 收藏参考也能出卡
+  const onlyRef = buildDraftContext({
+    draftId: 'a1',
+    insights: {
+      details: [],
+      experiments: [],
+      savedLessons: { l1: insights.savedLessons.l1 },
+      draftReferences: { '["a1","l1"]': { draftId: 'a1', lessonId: 'l1', state: 'pinned', revision: 1 } },
+    },
+  })
+  assert.ok(onlyRef)
+  assert.equal(onlyRef.pinnedReferences.length, 1)
+})

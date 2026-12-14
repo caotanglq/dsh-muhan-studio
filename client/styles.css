@@ -25586,3 +25586,132 @@ body[data-ds-dark-theme] dialog.ws-dialog.ws-dp-dialog {
   .ws-dp-foot { padding: 10px 16px; }
   .ws-dp-keys { display: none; }
 }
+
+/* 复盘成长 · 稿面题材、参考原句、安全带入确认条 */
+.ws-ctx-topic {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--hair, var(--line));
+}
+.ws-ctx-topic label {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink2);
+}
+.ws-ctx-topic span { flex: none; }
+.ws-ctx-topic input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12px;
+}
+.ws-ctx-subhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-ctx-ref-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.ws-ctx-ref-item { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--hair, var(--line)); }
+.ws-ctx-ref-item:first-child { padding-top: 0; border-top: 0; }
+.ws-ctx-ref-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.ws-ctx-part {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 550;
+}
+.ws-ctx-quote {
+  margin: 2px 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  color: var(--ink2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.ws-ctx-picker {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel, var(--bg));
+}
+.ws-ctx-part-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.ws-ctx-part-tabs button {
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink2);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ws-ctx-part-tabs button[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.ws-ctx-pick-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 220px; overflow-y: auto; }
+.ws-ctx-pick-list li { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; font-size: 12.5px; }
+.ws-ctx-pick-list li > div { display: flex; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.ws-ctx-more { margin-top: 8px; font-size: 12.5px; color: var(--ink2); }
+.ws-ctx-more > summary { cursor: pointer; padding: 4px 0; }
+.ws-chat-seed-box {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 5%, var(--card));
+  font-size: 12.5px;
+}
+.ws-chat-seed-text { margin: 0; color: var(--ink); font-weight: 500; }
+.ws-chat-seed-quote-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink2); cursor: pointer; }
+.ws-chat-seed-quote { margin: 0; padding-left: 10px; border-left: 2px solid var(--accent); color: var(--ink2); font-size: 12px; }
+.ws-chat-seed-actions { display: flex; align-items: center; gap: 8px; }
+.ws-title-attempt-opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--ink2);
+  cursor: pointer;
+}
+.ws-new-growth-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+.ws-new-growth-row select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+}
+.ws-ins-primary-choice {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.ws-ins-primary-choice label { display: flex; align-items: center; gap: 6px; }

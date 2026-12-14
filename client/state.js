@@ -324,7 +324,11 @@ async function dispatchCollabOnce({ task, label, articleId, reviewInput, params 
 }
 
 const ANTIGRAVITY_ACT_TASKS = {
-  'titles/regen': () => ({ task: 'titles', label: '生成候选标题', params: {} }),
+  'titles/regen': body => ({
+    task: 'titles',
+    label: '生成候选标题',
+    params: body?.attemptNote ? { attemptNote: body.attemptNote } : {},
+  }),
   'banner/generate': () => ({
     task: 'banner',
     label: '生成开头横幅',

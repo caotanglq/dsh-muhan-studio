@@ -53,7 +53,7 @@ import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
 import { ensureMigratedLessons, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
 import { newAttemptFields, normalizePrimaryMetric, REVIEW_PARTS } from './review-growth/attempts.js'
-import { REFERENCE_STATES, referenceKey } from './review-growth/references.js'
+import { normalizeReviewTopic, REFERENCE_STATES, referenceKey } from './review-growth/references.js'
 import { applyRule, buildInsights, enrichRows, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
 import { Pipeline } from './pipeline.js'
@@ -1324,7 +1324,7 @@ function view(article, pipeline, store, inlineStyles = [], inlineStyleWarnings =
   const activeXhs = activeXhsJob(store, article.id, ownerId) ?? activeCollabXhsJob(article)
   const activeDraft = activeDraftJob(store, article.id, ownerId)
   return {
-    id: article.id, topic: article.topic, title: article.title, titles: article.titles, summary: article.summary,
+    id: article.id, topic: article.topic, reviewTopic: article.reviewTopic ?? '', title: article.title, titles: article.titles, summary: article.summary,
     publishedAt: article.publishedAt ?? null,
     blocks: article.blocks.map(block => ({
       id: block.id, text: block.text, kind: blockKind(block.text), checkable: isCheckable(block.text), check: block.check,
@@ -2316,13 +2316,28 @@ export async function route(deps, req, res) {
         }
       })
       return json(res, 200, await insightsView(deps, body.range))
-    case 'insights/detail-topic':
-      await deps.insightsStore.update(state => {
+    case 'insights/detail-topic': {
+      let matchedDraftId = null
+      let nextTopic = ''
+      await deps.insightsStore.update(async state => {
         const detail = (state.details ?? []).find(item => item.key === body.key)
         if (!detail) throw Object.assign(new Error('没有这份单篇明细'), { status: 404 })
-        detail.topic = String(body.topic ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ').slice(0, 40)
+        nextTopic = normalizeReviewTopic(body.topic)
+        detail.topic = nextTopic
+        if (nextTopic) {
+          const articles = (await store.read()).articles
+          const view = buildInsights(state, articles)
+          matchedDraftId = view.details.find(d => d.key === detail.key)?.draftId ?? null
+        }
       })
+      if (matchedDraftId && nextTopic) {
+        await store.update(state => {
+          const draft = state.articles.find(a => a.id === matchedDraftId)
+          if (draft && !String(draft.reviewTopic ?? '').trim()) draft.reviewTopic = nextTopic
+        })
+      }
       return json(res, 200, await insightsView(deps, body.range))
+    }
     case 'insights/detail-match':
       await deps.insightsStore.update(state => {
         const detail = (state.details ?? []).find(item => item.key === body.key)
@@ -2398,11 +2413,37 @@ export async function route(deps, req, res) {
       }
       return ok()
     }
+    case 'articles/review-topic': {
+      const nextTopic = normalizeReviewTopic(body.reviewTopic)
+      let targetId = ''
+      await store.update(state => {
+        const article = mustFind(state, body.id, selection)
+        mustActive(article, '归档稿件不能修改题材标签，请先恢复。')
+        article.reviewTopic = nextTopic
+        targetId = article.id
+        touch(article)
+      })
+      if (targetId && nextTopic) {
+        await deps.insightsStore.update(async ins => {
+          const articles = (await store.read()).articles
+          const view = buildInsights(ins, articles)
+          for (const d of view.details) {
+            if (d.draftId === targetId && !String(d.topic ?? '').trim()) {
+              const raw = (ins.details ?? []).find(item => item.key === d.key)
+              if (raw && !String(raw.topic ?? '').trim()) raw.topic = nextTopic
+            }
+          }
+        })
+      }
+      return ok()
+    }
     case 'articles/new': {
       const hasBody = typeof body.markdown === 'string' && body.markdown.trim()
       if (!hasBody && !String(body.topic ?? '').trim() && !String(body.material ?? '').trim()) throw Object.assign(new Error('写一句选题，或者贴入已有的文章。'), { status: 400 })
       const markdown = hasBody ? cleanImportedMarkdown(body.markdown) : body.markdown
-      const article = createArticle({ topic: body.topic, material: body.material, markdown })
+      const reviewTopic = normalizeReviewTopic(body.reviewTopic)
+      const attemptNote = String(body.attemptNote ?? '').trim().slice(0, 400)
+      const article = createArticle({ topic: body.topic, reviewTopic, material: body.material, markdown })
       const urls = hasBody ? feishuImageUrls(article.blocks) : []
       if (urls.length) article.imageImport = { error: '图片转存中断，可以重试。', remaining: urls.length }
       await store.update(state => {
@@ -2418,8 +2459,8 @@ export async function route(deps, req, res) {
         }
       })
       startImageImport(deps, article, urls)
-      if (!hasBody) pipeline.draft(article.id)
-      else if (!article.titles.length && body.titles !== false) pipeline.titles(article.id)
+      if (!hasBody) pipeline.draft(article.id, { attemptNote })
+      else if (!article.titles.length && body.titles !== false) pipeline.titles(article.id, { attemptNote })
       return ok()
     }
     case 'cover/select': {
@@ -2889,7 +2930,8 @@ export async function route(deps, req, res) {
     }
     case 'titles/regen': {
       const article = mustFind(await store.read(), body.id)
-      pipeline.titles(article.id)
+      const attemptNote = String(body.attemptNote ?? '').trim().slice(0, 400)
+      pipeline.titles(article.id, { attemptNote })
       return ok()
     }
     case 'headings/subtitles': {
@@ -3289,16 +3331,36 @@ export async function route(deps, req, res) {
     }
     case 'insights/match': {
       const key = String(body.key ?? '')
+      let syncedDraftId = null
+      let detailTopic = ''
       await deps.insightsStore.update(async state => {
         if (!state.tendency?.articles.some(a => a.key === key)) throw Object.assign(new Error('没有这篇导出文章'), { status: 404 })
         if (body.articleId === 'auto') delete state.matches[key]
         else if (body.articleId == null) state.matches[key] = null
         else {
-          const draft = (await store.read()).articles.find(a => a.id === body.articleId)
+          const articles = (await store.read()).articles
+          const draft = articles.find(a => a.id === body.articleId)
           if (!draft) throw Object.assign(new Error('没有这篇稿件'), { status: 404 })
           state.matches[key] = body.articleId
+          syncedDraftId = draft.id
+          const view = buildInsights(state, articles)
+          for (const d of view.details) {
+            if (d.articleKey !== key) continue
+            const raw = (state.details ?? []).find(item => item.key === d.key)
+            if (raw && !String(raw.topic ?? '').trim() && String(draft.reviewTopic ?? '').trim()) {
+              raw.topic = normalizeReviewTopic(draft.reviewTopic)
+            } else if (raw && String(raw.topic ?? '').trim() && !String(draft.reviewTopic ?? '').trim()) {
+              detailTopic = normalizeReviewTopic(raw.topic)
+            }
+          }
         }
       })
+      if (syncedDraftId && detailTopic) {
+        await store.update(state => {
+          const draft = state.articles.find(a => a.id === syncedDraftId)
+          if (draft && !String(draft.reviewTopic ?? '').trim()) draft.reviewTopic = detailTopic
+        })
+      }
       return json(res, 200, await insightsView(deps, body.range))
     }
     case 'insights/hook': {

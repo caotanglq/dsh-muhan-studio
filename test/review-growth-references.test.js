@@ -35,3 +35,16 @@ test('G3b 目标选稿器过滤已发/已绑定/原稿并按最近编辑排序�
   const searched = rankTargetDrafts(drafts, { sourceId: 'src', query: '实测' })
   assert.deepEqual(searched.all.map(x => x.id), ['old_new'])
 })
+
+test('G5 稿面原句与安全带入对话', async () => {
+  const { seedText, composeReviewSeed, normalizeReviewTopic } = await import('../src/review-growth/references.js')
+  assert.equal(seedText('未发草稿', '试试看', 'cancel'), '未发草稿')
+  assert.equal(seedText('原文  ', '试试看', 'append'), '原文  \n\n试试看')
+  const withQuote = composeReviewSeed({ action: '讲效果紧跟实测数字', quote: '216 条消息', includeQuote: true })
+  assert.match(withQuote, /讲效果紧跟实测数字/)
+  assert.match(withQuote, /216 条消息/)
+  assert.match(withQuote, /不得搬/)
+  const withoutQuote = composeReviewSeed({ action: '讲效果紧跟实测数字', quote: '216 条消息', includeQuote: false })
+  assert.doesNotMatch(withoutQuote, /216 条消息/)
+  assert.equal(normalizeReviewTopic('  工具   实测  '), '工具 实测')
+})

@@ -821,9 +821,11 @@ export async function getCollabPrompt({ store, prepStore = null, root, skillsDir
     }
     const brief = String(params.brief ?? params.material ?? existing?.material ?? '').trim()
     const titleHint = String(params.title ?? existing?.topic ?? existing?.title ?? '').trim()
+    const attemptNote = String(params.attemptNote ?? '').trim().slice(0, 400)
     const system = `${await loadSkill('writer', resolvedSkillsDir)}\n\n${DRAFT_RULES}`
     const user = [
       titleHint ? `# 参考标题 / 主题\n${titleHint}` : '',
+      attemptNote ? `# 本次写作要试的改法（作者主动勾选）\n${attemptNote}` : '',
       brief ? `# 素材与写作要求\n${brief}` : '# 写作要求\n请先结合当前对话中的上下文素材撰写公众号文章。',
     ].filter(Boolean).join('\n\n')
     const applyHint = existing
@@ -862,7 +864,10 @@ export async function getCollabPrompt({ store, prepStore = null, root, skillsDir
 
   if (task === 'titles') {
     const system = `${await loadSkill('headline', resolvedSkillsDir)}\n\n${TITLE_RULES}`
-    const user = toMarkdown(article)
+    const attemptNote = String(params.attemptNote ?? '').trim().slice(0, 400)
+    const user = attemptNote
+      ? `${toMarkdown(article)}\n\n# 本次拟标题要试的改法（作者主动勾选）\n${attemptNote}`
+      : toMarkdown(article)
     return {
       task,
       articleId: article.id,

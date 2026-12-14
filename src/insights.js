@@ -344,6 +344,10 @@ export function buildInsights(state, drafts, range = 'all') {
     savedLessons,
     draftReferences,
     primaryAttemptByDraft,
+    topicOptions: [...new Set([
+      ...details.map(d => String(d.topic ?? '').trim()),
+      ...drafts.map(d => String(d.reviewTopic ?? '').trim()),
+    ].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')),
     detailTargets: allRows.map(({ key, title, publishedAt }) => ({ key, title, publishedAt })),
     articleRange: window ? { from: rangeStart, to: window.to } : null,
     tendency: tendency ? { fileName: tendency.fileName, importedAt: tendency.importedAt, window } : null,
@@ -382,6 +386,7 @@ export function buildInsights(state, drafts, range = 'all') {
           id: d.id,
           title: d.title || '未命名文章',
           hook: d.hook ?? null,
+          reviewTopic: d.reviewTopic ?? '',
           chars,
           excerpt,
           updatedAt: d.updatedAt ?? d.createdAt ?? null,

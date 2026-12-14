@@ -205,7 +205,7 @@ export function isCheckable(text) {
   return ['para', 'quote', 'list'].includes(kind) && plainOf(text).length >= 20
 }
 
-export function createArticle({ id, topic = '', material = '', markdown = '', sourceBagId, sponsoredSnapshot } = {}) {
+export function createArticle({ id, topic = '', reviewTopic = '', material = '', markdown = '', sourceBagId, sponsoredSnapshot } = {}) {
   if (id !== undefined && id !== null) {
     if (typeof id !== 'string' || !ID_PATTERN.test(id)) {
       throw Object.assign(new Error(`非法稿件 ID：${id}`), { status: 400 })
@@ -216,6 +216,7 @@ export function createArticle({ id, topic = '', material = '', markdown = '', so
   const article = {
     id: id ?? newId('a'), createdAt: now, updatedAt: now,
     topic: String(topic).trim().slice(0, 400), material: String(material).slice(0, 60000),
+    ...(String(reviewTopic ?? '').trim() ? { reviewTopic: String(reviewTopic).normalize('NFKC').trim().replace(/\s+/g, ' ').slice(0, 40) } : {}),
     front: parsed.front, title: parsed.title, titles: [], summary: '', hook: null,
     blocks: parsed.blocks.map(text => ({ id: newId(), text, check: null })),
     chat: [], history: [], revisionCount: 0, zhuque: { round: 0, lastAt: null }, inlineDiagrams: [],

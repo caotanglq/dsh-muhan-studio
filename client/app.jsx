@@ -1,4 +1,5 @@
 import { blockKind, cleanDisplayTitle, parseMarkdownImage, plainOf, splitMarkdown, unescapeMarkdown } from '../src/article.js'
+import { composeReviewSeed, seedText } from '../src/review-growth/references.js'
 import { DEFAULT_GALLERY_LABEL, galleryColors, parseGalleryBlock } from '../src/gallery.js'
 import magentaPreview from './assets/cover-styles/magenta.webp'
 import { acceptsReferenceImage, COVER_PROVIDERS, providerFormats, providerMeta, COVER_RESOLUTIONS, MAX_COVER_COUNT } from '../src/cover-options.js'
@@ -32,6 +33,7 @@ import { buildDraftHome, canDeleteDraft, HOME_TABS, readMinutes, resolveHeroPlan
 import { FeedCardPreview } from './feed-preview.jsx'
 import { ArtTooltip, LayoutPanel, runSectionSubtitles, useArtTooltip } from './layout-panel.jsx'
 import { InsightsView } from './insights.jsx'
+import { buildDraftContext } from './insights-context-model.js'
 import { InlineDiagramDialog, InlineDiagramPane } from './inline-diagrams.jsx'
 import { MoreMenu, useKeepInView } from './style-row.jsx'
 import { INSERT, SUMMARY, TITLE, paperInput, modelLabel, nextFlaggedId, noteLabel, paperH2Display, paperStatus, stackPaperAnnotations } from './paper-model.js'
@@ -2549,10 +2551,15 @@ const chatInputs = new Map()
 
 function ChatPane({ article }) {
   const [text, setText] = React.useState(() => chatInputs.get(article.id) ?? '')
+  const [pendingSeed, setPendingSeed] = React.useState(null)
+  const [includeSeedQuote, setIncludeSeedQuote] = React.useState(true)
   React.useLayoutEffect(() => {
     if (text) chatInputs.set(article.id, text)
     else chatInputs.delete(article.id)
   }, [article.id, text])
+  React.useEffect(() => {
+    setPendingSeed(prev => (prev && prev.draftId !== article.id ? null : prev))
+  }, [article.id])
   const seed = useStudio(s => s.chatDraftSeed)
   const hasDirectModel = useStudio(s => Boolean(s.data?.model))
   const listRef = React.useRef(null)
@@ -2580,7 +2587,15 @@ function ChatPane({ article }) {
   }
   React.useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: scrollBehavior() }) }, [article.chat.length, busy])
   React.useEffect(() => {
-    if (!seed?.text) return
+    if (!seed) return
+    if (seed.kind === 'review-growth') {
+      setState({ chatDraftSeed: null })
+      if (seed.draftId && seed.draftId !== article.id) return
+      setIncludeSeedQuote(Boolean(seed.quote))
+      setPendingSeed(seed)
+      return
+    }
+    if (!seed.text) return
     setText(prev => prev.trim() ? `${prev.trim()} ${seed.text}` : seed.text)
     setState({ chatDraftSeed: null })
     requestAnimationFrame(() => {
@@ -2589,7 +2604,21 @@ function ChatPane({ article }) {
       el.focus()
       el.setSelectionRange(el.value.length, el.value.length)
     })
-  }, [seed])
+  }, [seed, article.id])
+  const applyPendingSeed = choice => {
+    if (!pendingSeed) return
+    const composed = composeReviewSeed({ action: pendingSeed.action, quote: pendingSeed.quote, includeQuote: includeSeedQuote })
+    if (choice === 'append' && composed) {
+      setText(prev => seedText(prev, composed, 'append'))
+      requestAnimationFrame(() => {
+        const el = inputRef.current
+        if (!el) return
+        el.focus()
+        el.setSelectionRange(el.value.length, el.value.length)
+      })
+    }
+    setPendingSeed(null)
+  }
   const send = async event => {
     event.preventDefault()
     const message = text.trim()
@@ -2644,6 +2673,24 @@ function ChatPane({ article }) {
               title="改用 Antigravity 当前对话里的账户模型执行本次修改"
               onClick={() => void sendToAntigravity(text)}>发给 Antigravity</button>
           ) : null}
+        </div>
+      ) : null}
+      {pendingSeed ? (
+        <div className="ws-chat-seed-box" role="region" aria-label="确认带入复盘参考">
+          <p className="ws-chat-seed-text">{pendingSeed.action}</p>
+          {pendingSeed.quote ? (
+            <label className="ws-chat-seed-quote-toggle">
+              <input type="checkbox" checked={includeSeedQuote} onChange={e => setIncludeSeedQuote(e.target.checked)} />
+              <span>附带参考原句（仅参考写法，不搬用原句数字）</span>
+            </label>
+          ) : null}
+          {pendingSeed.quote && includeSeedQuote ? <blockquote className="ws-chat-seed-quote">{pendingSeed.quote}</blockquote> : null}
+          <div className="ws-chat-seed-actions">
+            <button type="button" className="ws-btn ws-btn-sm is-primary" onClick={() => applyPendingSeed('append')}>
+              {text.trim() ? '追加到末尾' : '填入输入框'}
+            </button>
+            <button type="button" className="ws-btn ws-btn-sm" onClick={() => applyPendingSeed('cancel')}>取消</button>
+          </div>
         </div>
       ) : null}
       <form className="ws-composer" onSubmit={send}>
@@ -3701,23 +3748,7 @@ function ArticleInfoPane({ article, cloudinaryReady, unsavedCount = 0 }) {
       </div>
       <p className="ws-side-title">{cleanDisplayTitle(article.title) || '还没有标题'}</p>
       {article.title ? <span className="ws-pp-title-count">{cleanDisplayTitle(article.title).length} 字</span> : null}
-      {showTitles || !article.title ? <div className="ws-sec ws-side-candidates">
-        <div className="ws-sec-head">
-          <h3 className="ws-pane-title">标题候选</h3>
-          <button type="button" className="ws-link" disabled={busy || !article.blocks.length} onClick={() => act('titles/regen')}>
-            {article.titles.length ? '重新出' : '出标题'}
-          </button>
-        </div>
-        {generating ? <p className="ws-shimmer">正在出标题…</p> : null}
-        {article.titles.map(item => (
-          <button type="button" key={item.text} className={`ws-choice ws-title-choice ${item.recommended ? 'is-recommended' : ''} ${item.text === article.title ? 'is-on' : ''}`}
-            aria-pressed={item.text === article.title} disabled={busy} onClick={async () => { if (await act('title/pick', { text: item.text })) setShowTitles(false) }}>
-            {item.recommended ? <span className="ws-title-recommendation"><Icon name="spark" size={13} />主推</span> : null}
-            <span>{cleanDisplayTitle(item.text)}</span>
-            {item.recommended && item.reason ? <small>{item.reason}</small> : null}
-          </button>
-        ))}
-      </div> : null}
+      {showTitles || !article.title ? <TitleCandidatesSection article={article} busy={busy} generating={generating} onPicked={() => setShowTitles(false)} /> : null}
     </section>
     <section className="ws-sec">
       <ArticleSummaryEditor article={article} busy={busy} />
@@ -3969,14 +4000,62 @@ function Switcher({ data }) {
   )
 }
 
+function TitleCandidatesSection({ article, busy, generating, onPicked }) {
+  const insights = useStudio(s => s.insights)
+  const primaryAttempt = React.useMemo(() => {
+    if (article.publishedAt) return null
+    return buildDraftContext({ draftId: article.id, insights })?.attempts?.[0] ?? null
+  }, [article.publishedAt, article.id, insights])
+  const [bringAttempt, setBringAttempt] = React.useState(false)
+  React.useEffect(() => { setBringAttempt(false) }, [article.id])
+  return (
+    <div className="ws-sec ws-side-candidates">
+      <div className="ws-sec-head">
+        <h3 className="ws-pane-title">标题候选</h3>
+        <button
+          type="button"
+          className="ws-link"
+          disabled={busy || !article.blocks.length}
+          onClick={() => act('titles/regen', bringAttempt && primaryAttempt ? { attemptNote: primaryAttempt.action } : {})}
+        >
+          {article.titles.length ? '重新出' : '出标题'}
+        </button>
+      </div>
+      {primaryAttempt ? (
+        <label className="ws-title-attempt-opt">
+          <input type="checkbox" checked={bringAttempt} disabled={busy} onChange={e => setBringAttempt(e.target.checked)} />
+          <span>出标题时带上本篇想试：{primaryAttempt.action}</span>
+        </label>
+      ) : null}
+      {generating ? <p className="ws-shimmer">正在出标题…</p> : null}
+      {article.titles.map(item => (
+        <button type="button" key={item.text} className={`ws-choice ws-title-choice ${item.recommended ? 'is-recommended' : ''} ${item.text === article.title ? 'is-on' : ''}`}
+          aria-pressed={item.text === article.title} disabled={busy} onClick={async () => { if (await act('title/pick', { text: item.text })) onPicked() }}>
+          {item.recommended ? <span className="ws-title-recommendation"><Icon name="spark" size={13} />主推</span> : null}
+          <span>{cleanDisplayTitle(item.text)}</span>
+          {item.recommended && item.reason ? <small>{item.reason}</small> : null}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function NewDialog() {
   const hasPersonalWriterStyle = useStudio(s => s.data?.personalStyleScopes?.writer ?? s.data?.hasPersonalStyle)
   const hasDirectModel = useStudio(s => Boolean(s.data?.model))
+  const insights = useStudio(s => s.insights)
   const savedDraft = React.useMemo(() => getState().newDialogDraft, [])
   const [tab, setTab] = React.useState(savedDraft?.tab ?? 'paste')
   const [topic, setTopic] = React.useState(savedDraft?.topic ?? '')
+  const [reviewTopic, setReviewTopic] = React.useState(savedDraft?.reviewTopic ?? '')
+  const [attemptNote, setAttemptNote] = React.useState(savedDraft?.attemptNote ?? '')
   const [material, setMaterial] = React.useState(savedDraft?.material ?? '')
   const [markdown, setMarkdown] = React.useState(savedDraft?.markdown ?? '')
+  const unlinkedAttempts = React.useMemo(
+    () => (insights?.experiments ?? []).filter(e => e && !e.draftId && !e.result && e.adoption !== 'skipped' && e.action),
+    [insights],
+  )
+  const topicOptions = insights?.topicOptions ?? []
   const [busy, setBusy] = React.useState(false)
   const [reading, setReading] = React.useState(false)
   const readingRef = React.useRef(false)
@@ -4010,7 +4089,11 @@ export function NewDialog() {
       const res = await dispatchAntigravityCollab({
         task: 'draft',
         label: '起草新文章',
-        params: { title: topic.trim(), brief: material.trim() },
+        params: {
+          title: topic.trim(),
+          brief: material.trim(),
+          ...(attemptNote.trim() ? { attemptNote: attemptNote.trim() } : {}),
+        },
         summary: '使用你的 Antigravity 订阅模型按当前写作风格起草完整 Markdown，并自动写入工作台。',
       })
       setBusy(false)
@@ -4022,7 +4105,12 @@ export function NewDialog() {
       id: undefined,
       ...(tab === 'paste'
         ? { markdown, ...(isAntigravity && !hasDirectModel ? { titles: false } : {}) }
-        : { topic, material }),
+        : {
+          topic,
+          material,
+          ...(reviewTopic.trim() ? { reviewTopic: reviewTopic.trim() } : {}),
+          ...(attemptNote.trim() ? { attemptNote: attemptNote.trim() } : {}),
+        }),
     })
     setBusy(false)
     if (ok) setState({ dialog: null, newDialogDraft: null, module: 'paper', paperHome: false, view: 'paper', editing: null })
@@ -4091,6 +4179,32 @@ export function NewDialog() {
                       onChange={e => setTopic(e.target.value)}
                     />
                   </label>
+                  <div className="ws-new-growth-row">
+                    <label className="ws-ccw-field">
+                      <span className="ws-ccw-field-head"><span>题材标签（可选，用于复盘同题材对照）</span></span>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        list="ws-new-topic-options"
+                        disabled={locked}
+                        value={reviewTopic}
+                        placeholder="如：工具实测 / 教程"
+                        onChange={e => setReviewTopic(e.target.value)}
+                      />
+                      <datalist id="ws-new-topic-options">
+                        {topicOptions.map(t => <option key={t} value={t} />)}
+                      </datalist>
+                    </label>
+                    {unlinkedAttempts.length ? (
+                      <label className="ws-ccw-field">
+                        <span className="ws-ccw-field-head"><span>带上待试改法（可选，默认不带入）</span></span>
+                        <select disabled={locked} value={attemptNote} onChange={e => setAttemptNote(e.target.value)}>
+                          <option value="">本次不带入</option>
+                          {unlinkedAttempts.map(e => <option key={e.id} value={e.action}>{e.action}</option>)}
+                        </select>
+                      </label>
+                    ) : null}
+                  </div>
                 </section>
 
                 <section className="ws-ccw-group">

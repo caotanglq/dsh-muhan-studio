@@ -1,12 +1,20 @@
-// 稿面侧栏「本篇带着什么」卡片：把复盘里关联本篇的尝试、以前的结论和同题材最好的开头摆在改稿旁边。
+// 稿面侧栏「本篇带着什么」卡片：把复盘里关联本篇的尝试、收藏原句、题材标签、以前的结论和同题材开头摆在改稿旁边。
 import React from 'react'
-import { buildDraftContext, CONTEXT_SEED_PREFIX } from './insights-context-model.js'
+import { buildDraftContext } from './insights-context-model.js'
 import { EXPERIMENT_RESULTS } from './insights.jsx'
-import { getState, loadInsights, setState, useStudio } from './state.js'
+import { act, getState, loadInsights, mutateGrowth, setState, useStudio } from './state.js'
 import { todayJump } from './today-model.js'
+
+const PICK_PARTS = ['全部', '选题', '标题', '开头', '正文', '结尾', '通用']
 
 export function InsightsContextCard({ article }) {
   const insights = useStudio(s => s.insights)
+  const pending = useStudio(s => s.pending)
+  const [showAllRefs, setShowAllRefs] = React.useState(false)
+  const [showPicker, setShowPicker] = React.useState(false)
+  const [partFilter, setPartFilter] = React.useState('全部')
+  const [topicInput, setTopicInput] = React.useState(article.reviewTopic ?? '')
+  React.useEffect(() => { setTopicInput(article.reviewTopic ?? '') }, [article.id, article.reviewTopic])
   // 复盘数据读不到就不出卡片，不提示加载或错误。
   React.useEffect(() => { if (!getState().insights) void loadInsights() }, [])
   const context = React.useMemo(
@@ -14,23 +22,131 @@ export function InsightsContextCard({ article }) {
     [article.publishedAt, article.id, insights],
   )
   if (!context) return null
-  const { attempts, lessons, opening } = context
-  const seed = action => setState({ chatOpen: true, chatDraftSeed: { text: CONTEXT_SEED_PREFIX + action, at: Date.now() } })
+  const { attempts, pinnedReferences, pickableLessons, lessons, opening } = context
+  const topicOptions = insights?.topicOptions ?? []
+  const topicDirty = topicInput.trim() !== (article.reviewTopic ?? '')
+  const seed = ({ action, quote = '' }) => setState({
+    chatOpen: true,
+    chatDraftSeed: { kind: 'review-growth', draftId: article.id, action, quote, at: Date.now() },
+  })
   const jump = item => setState(todayJump({ type: 'insights-detail', key: item.sourceKey, experimentId: item.id }))
   const from = item => item.sourceTitle ? <span className="ws-muted ws-small">来自《{item.sourceTitle}》</span> : null
+  const visibleRefs = showAllRefs ? pinnedReferences : pinnedReferences.slice(0, 2)
+  const filteredPickable = partFilter === '全部' ? pickableLessons : pickableLessons.filter(item => item.part === partFilter)
+  const saveTopic = async event => {
+    event.preventDefault()
+    if (!topicDirty) return
+    await act('articles/review-topic', { id: article.id, reviewTopic: topicInput.trim() })
+  }
+
   return <section className="ws-ctx-card" aria-label="本篇带着什么">
     <div className="ws-ctx-head">
       <h2 className="ws-pane-title">本篇带着什么</h2>
-      <span className="ws-muted ws-small">来自复盘的写作尝试和结论</span>
+      <span className="ws-muted ws-small">来自复盘的写作尝试和收藏原句</span>
     </div>
+
+    <form className="ws-ctx-topic" onSubmit={saveTopic}>
+      <label>
+        <span>题材标签</span>
+        <input
+          type="text"
+          maxLength={40}
+          list={`ws-ctx-topics-${article.id}`}
+          value={topicInput}
+          placeholder="如：工具实测 / 教程"
+          onChange={e => setTopicInput(e.target.value)}
+        />
+        <datalist id={`ws-ctx-topics-${article.id}`}>
+          {topicOptions.map(t => <option key={t} value={t} />)}
+        </datalist>
+      </label>
+      {topicDirty ? <button type="submit" className="ws-link" disabled={Boolean(pending)}>保存</button> : null}
+    </form>
+
     {attempts.length ? <div className="ws-ctx-group">
-      <h3>这篇要试</h3>
+      <h3>本篇想试</h3>
       <ul>
-        {attempts.map(item => <AttemptItem key={item.id} item={item} from={from(item)} onSeed={() => seed(item.action)} onJump={() => jump(item)} />)}
+        {attempts.map(item => (
+          <AttemptItem
+            key={item.id}
+            item={item}
+            from={from(item)}
+            onSeed={() => seed({ action: item.action })}
+            onJump={() => jump(item)}
+          />
+        ))}
       </ul>
     </div> : null}
-    {lessons.length || opening ? <div className="ws-ctx-group">
-      <h3>{lessons.length ? '之前的结论' : '参考'}</h3>
+
+    {pinnedReferences.length || pickableLessons.length ? <div className="ws-ctx-group">
+      <div className="ws-ctx-subhead">
+        <h3>参考原句</h3>
+        {pickableLessons.length ? (
+          <button type="button" className="ws-link" aria-expanded={showPicker} onClick={() => setShowPicker(v => !v)}>
+            {showPicker ? '收起收藏' : '从收藏挑一句'}
+          </button>
+        ) : null}
+      </div>
+      {visibleRefs.length ? (
+        <ul className="ws-ctx-ref-list">
+          {visibleRefs.map(ref => (
+            <li key={ref.id} className="ws-ctx-ref-item">
+              <div className="ws-ctx-ref-head">
+                <span className="ws-ctx-part">{ref.part}</span>
+                <p className="ws-ctx-action">{ref.text}</p>
+              </div>
+              {ref.quote ? <blockquote className="ws-ctx-quote">{ref.quote}</blockquote> : null}
+              {ref.title ? <span className="ws-muted ws-small">来自《{ref.title}》</span> : null}
+              <div className="ws-ctx-actions">
+                <button type="button" className="ws-link" onClick={() => seed({ action: ref.text, quote: ref.quote })}>改稿时带上</button>
+                <button type="button" className="ws-link" disabled={pending === 'insights/growth'}
+                  onClick={() => void mutateGrowth('reference.set', { draftId: article.id, lessonId: ref.id, state: 'removed' })}>移除</button>
+                <button type="button" className="ws-link" disabled={pending === 'insights/growth'}
+                  onClick={() => void mutateGrowth('reference.set', { draftId: article.id, lessonId: ref.id, state: 'hidden' })}>本篇隐藏</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {pinnedReferences.length > 2 ? (
+        <button type="button" className="ws-link" aria-expanded={showAllRefs} onClick={() => setShowAllRefs(v => !v)}>
+          {showAllRefs ? '收起其余参考' : `展开其余 ${pinnedReferences.length - 2} 条参考`}
+        </button>
+      ) : null}
+      {showPicker ? (
+        <div className="ws-ctx-picker">
+          <div className="ws-ctx-part-tabs" role="group" aria-label="按环节筛选收藏">
+            {PICK_PARTS.map(p => (
+              <button key={p} type="button" aria-pressed={partFilter === p} onClick={() => setPartFilter(p)}>{p}</button>
+            ))}
+          </div>
+          {filteredPickable.length ? (
+            <ul className="ws-ctx-pick-list">
+              {filteredPickable.map(item => (
+                <li key={item.id}>
+                  <div>
+                    <span className="ws-ctx-part">{item.part}</span>
+                    <span>{item.text}</span>
+                    {item.quote ? <small className="ws-muted">「{item.quote}」</small> : null}
+                  </div>
+                  <button
+                    type="button"
+                    className="ws-link"
+                    disabled={pending === 'insights/growth' || item.pinned}
+                    onClick={() => void mutateGrowth('reference.set', { draftId: article.id, lessonId: item.id, state: 'pinned' })}
+                  >
+                    {item.pinned ? '已带入' : '带入本篇'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : <p className="ws-muted ws-small">这个环节还没有收藏。</p>}
+        </div>
+      ) : null}
+    </div> : null}
+
+    {lessons.length || opening ? <details className="ws-ctx-more">
+      <summary>更多参考（过往结论与同题材开头）</summary>
       <div className="ws-pp-ctx-grid">
         {lessons.map(item => <React.Fragment key={item.id}>
           <span className="ws-pp-ctx-label">{EXPERIMENT_RESULTS[item.result]}</span>
@@ -48,7 +164,7 @@ export function InsightsContextCard({ article }) {
           </div>
         </> : null}
       </div>
-    </div> : null}
+    </details> : null}
   </section>
 }
 
