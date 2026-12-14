@@ -51,10 +51,11 @@ import {
 import { END_MARK_STYLE_IDS, IMAGE_FRAME_STYLE_IDS, normalizeEndMark, normalizeImageFrame, STYLES, THEMES, detectionText, renderLayout, resolveLayoutPreferences, themeColors } from './layout.js'
 import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
-import { ensureMigratedLessons, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
+import { ensureMigratedLessons, listGrowthCandidates, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache, resolveReviewNoteExcerpt } from './article-review.js'
 import { newAttemptFields, normalizePrimaryMetric, recordUse, REVIEW_PARTS } from './review-growth/attempts.js'
 import { resolveExperimentPair } from './review-growth/comparison.js'
 import { decisionSnapshot, evidenceSignature } from './review-growth/decisions.js'
+import { EVIDENCE_SIDES } from './review-growth/evidence.js'
 import { normalizeReviewTopic, REFERENCE_STATES, referenceKey } from './review-growth/references.js'
 import { applyRule, buildInsights, enrichRows, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
@@ -1802,6 +1803,7 @@ export async function route(deps, req, res) {
       })
     }
     if (path === 'insights/data') return json(res, 200, await insightsView(deps, url.searchParams.get('range')))
+    if (path === 'insights/growth-candidates') return json(res, 200, await listGrowthCandidates(deps))
     if (path === 'cover-styles') {
       const [{ styles, warnings }, visionSupport] = await Promise.all([
         listCoverStyles(store.root),
@@ -2191,6 +2193,8 @@ export async function route(deps, req, res) {
       return json(res, 200, await readPublicArticle(body.link, deps.fetchImpl))
     case 'insights/article-review':
       return json(res, 200, await reviewArticle(deps, body))
+    case 'insights/growth-candidates':
+      return json(res, 200, await listGrowthCandidates(deps, { preferredVersions: body?.preferredVersions }))
     case 'insights/growth': {
       const op = typeof body?.op === 'string' ? body.op : ''
       const payload = body?.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : null
@@ -2429,6 +2433,75 @@ export async function route(deps, req, res) {
           exp.revision = curRev + 1
           delete exp.decisionConflict
           delete exp.conflictingDecisionIds
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
+      if (op === 'evidence.keep') {
+        const articleKey = typeof payload.articleKey === 'string' ? payload.articleKey.trim() : ''
+        const version = typeof payload.version === 'string' ? payload.version.trim() : ''
+        const noteIndex = payload.noteIndex
+        const side = payload.side === undefined ? 'support' : payload.side
+        const label = typeof payload.label === 'string' ? payload.label.trim().slice(0, 80) : ''
+        const excerpt = payload.excerpt === undefined ? null : payload.excerpt
+        if (!articleKey || !EVIDENCE_SIDES.includes(side)) {
+          throw Object.assign(new Error('无效的证据参数'), { status: 400 })
+        }
+        const resolved = await resolveReviewNoteExcerpt(deps, { articleKey, version: version || null, noteIndex, excerpt })
+        await deps.insightsStore.update(state => {
+          const dict = state.reviewEvidence ??= {}
+          const existing = Object.hasOwn(dict, resolved.id) ? dict[resolved.id] : null
+          dict[resolved.id] = {
+            ...resolved,
+            label: label || existing?.label || '',
+            side,
+            createdAt: existing?.createdAt ?? new Date().toISOString(),
+            revision: (existing?.revision ?? 0) + 1,
+          }
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
+      if (op === 'evidence.update') {
+        const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+        const expectedRevision = payload.expectedRevision
+        if (!id || BAD_KEY.has(id)) throw Object.assign(new Error('缺少证据标识'), { status: 400 })
+        if (payload.side !== undefined && !EVIDENCE_SIDES.includes(payload.side)) {
+          throw Object.assign(new Error('无效的证据立场'), { status: 400 })
+        }
+        if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 0)) {
+          throw Object.assign(new Error('无效的版本号'), { status: 400 })
+        }
+        await deps.insightsStore.update(state => {
+          const dict = state.reviewEvidence ?? {}
+          if (!Object.hasOwn(dict, id)) throw Object.assign(new Error('找不到这条证据'), { status: 404 })
+          const cur = dict[id]
+          const curRev = cur.revision ?? 0
+          if (expectedRevision !== undefined && expectedRevision !== curRev) {
+            throw Object.assign(new Error('这条证据已被其他操作更新，请刷新后重试'), { status: 409 })
+          }
+          dict[id] = {
+            ...cur,
+            ...(payload.label !== undefined ? { label: String(payload.label ?? '').trim().slice(0, 80) } : {}),
+            ...(payload.side !== undefined ? { side: payload.side } : {}),
+            revision: curRev + 1,
+          }
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
+      if (op === 'evidence.delete') {
+        const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+        if (!id || BAD_KEY.has(id)) throw Object.assign(new Error('缺少证据标识'), { status: 400 })
+        await deps.insightsStore.update(state => {
+          const dict = state.reviewEvidence ?? {}
+          if (!Object.hasOwn(dict, id)) return
+          delete dict[id]
+          if (state.writingPrinciples && typeof state.writingPrinciples === 'object') {
+            for (const p of Object.values(state.writingPrinciples)) {
+              if (Array.isArray(p?.evidenceIds) && p.evidenceIds.includes(id)) {
+                p.needsReview = true
+                p.missingSource = true
+              }
+            }
+          }
         })
         return json(res, 200, await insightsView(deps, body.range))
       }

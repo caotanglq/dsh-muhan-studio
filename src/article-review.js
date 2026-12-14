@@ -3,6 +3,7 @@ import { callModel, extractJson } from './ai.js'
 import { SVG_CARD_KINDS } from './svg-card-catalog.js'
 import { blockKind, plainOf } from './article.js'
 import { buildInsights } from './insights.js'
+import { MAX_EXCERPT_LENGTH, selectArticleReport, uniqueEvidence } from './review-growth/evidence.js'
 import { JsonStore } from './store.js'
 import { diagnoseArticle } from '../client/article-score.js'
 import { articleVerdicts } from '../client/review-model.js'
@@ -283,7 +284,18 @@ export async function reviewArticle(deps, body) {
     if ((await sourceFor(deps, body)).version !== version || sessions.get(store)?.cache !== cache) throw changed()
     await cache.update(state => {
       if (sessions.get(store)?.cache !== cache) throw changed()
-      const item = { id, version, review, sourceId: source.sourceId, facts }
+      const item = {
+        id,
+        version,
+        articleKey: body.key,
+        mode: body.mode ?? 'draft',
+        ...(body.articleId ? { articleId: body.articleId } : {}),
+        title: source.texts[0] ?? '',
+        createdAt: review.createdAt,
+        review,
+        sourceId: source.sourceId,
+        facts,
+      }
       if (body.mode === 'paste') item.pasteKey = pasteKey
       state.items = [item, ...state.items.filter(item => item.id !== id)].slice(0, 100)
     })
@@ -292,6 +304,216 @@ export async function reviewArticle(deps, body) {
   const job = run().finally(() => pending.delete(version))
   pending.set(version, job)
   return job
+}
+
+function getReviewCache(store) {
+  if (!sessions.has(store)) {
+    sessions.set(store, {
+      cache: new JsonStore(store.root, { file: 'article-review-cache.json', empty: { items: [] } }),
+      pending: new Map(),
+    })
+  }
+  return sessions.get(store).cache
+}
+
+function recoverCacheIdentity(item, articles) {
+  if (typeof item?.articleKey === 'string' && item.articleKey && typeof item.mode === 'string' && item.mode) {
+    return { articleKey: item.articleKey, mode: item.mode }
+  }
+  if (!item?.id) return null
+  for (const row of articles) {
+    for (const mode of ['draft', 'paste', 'data']) {
+      if (hash(JSON.stringify([row.key, mode])) === item.id) {
+        return { articleKey: row.key, mode }
+      }
+    }
+  }
+  return null
+}
+
+function currentDraftSourceId(row, draft) {
+  if (!draft) return null
+  try {
+    const { paragraphs } = reviewContent((draft.blocks ?? []).map(b => b.text))
+    return hash(JSON.stringify([row.key, 'draft', draft.id, row.title, paragraphs]))
+  } catch {
+    return null
+  }
+}
+
+export async function listGrowthCandidates(deps, { preferredVersions = {} } = {}) {
+  const { insightsStore, store } = deps
+  const [data, state, cacheData] = await Promise.all([
+    insightsStore.read(),
+    store.read(),
+    getReviewCache(store).read(),
+  ])
+  const view = buildInsights(data, state.articles)
+  const articles = view.articles ?? []
+  const articleByKey = new Map(articles.map(r => [r.key, r]))
+  const draftById = new Map(state.articles.map(d => [d.id, d]))
+  const detailByArticleKey = new Map()
+  for (const d of view.details ?? []) {
+    if (d?.articleKey) detailByArticleKey.set(d.articleKey, d)
+  }
+
+  const counts = { dataOnly: 0, missingId: 0, textStale: 0, checkOnly: 0, evicted: 0 }
+  const groupedByArticle = new Map()
+  for (const item of cacheData.items ?? []) {
+    if (!item || typeof item !== 'object') continue
+    const ident = recoverCacheIdentity(item, articles)
+    if (!ident) {
+      counts.missingId += 1
+      continue
+    }
+    if (ident.mode === 'data') {
+      counts.dataOnly += 1
+      continue
+    }
+    const row = articleByKey.get(ident.articleKey) ?? null
+    const draft = row?.articleId ? draftById.get(row.articleId) : null
+    const liveSrcId = ident.mode === 'draft' && row && draft ? currentDraftSourceId(row, draft) : null
+    const textStale = Boolean(ident.mode === 'draft' && liveSrcId && item.sourceId && liveSrcId !== item.sourceId)
+    if (textStale) counts.textStale += 1
+    const dataStale = Boolean(row && item.facts && item.facts.windowReads !== row.reads)
+    const enriched = {
+      ...item,
+      articleKey: ident.articleKey,
+      mode: ident.mode,
+      title: item.title || row?.title || '',
+      publishedAt: row?.publishedAt ?? null,
+      topic: detailByArticleKey.get(ident.articleKey)?.topic || draft?.reviewTopic || '',
+      textStale,
+      dataStale,
+      createdAt: item.createdAt || item.review?.createdAt || '',
+    }
+    if (!groupedByArticle.has(ident.articleKey)) groupedByArticle.set(ident.articleKey, [])
+    groupedByArticle.get(ident.articleKey).push(enriched)
+  }
+
+  const rawCandidates = []
+  const coveredArticles = new Set()
+  for (const [articleKey, reports] of groupedByArticle.entries()) {
+    const chosen = selectArticleReport(reports, preferredVersions?.[articleKey] ?? null)
+    if (!chosen) continue
+    coveredArticles.add(articleKey)
+    const notes = Array.isArray(chosen.review?.notes) ? chosen.review.notes : []
+    notes.forEach((note, noteIndex) => {
+      if (!note || typeof note !== 'object') return
+      if (note.decision === '核对') {
+        counts.checkOnly += 1
+        return
+      }
+      rawCandidates.push({
+        articleKey,
+        title: chosen.title,
+        publishedAt: chosen.publishedAt,
+        topic: chosen.topic,
+        mode: chosen.mode,
+        sourceType: chosen.mode === 'draft' ? '关联稿摘录' : '粘贴正文摘录',
+        reportVersion: chosen.version,
+        noteIndex,
+        part: note.part ?? '',
+        decision: note.decision ?? '',
+        summary: note.summary ?? '',
+        comment: note.comment ?? '',
+        quote: note.quote ?? '',
+        textStale: chosen.textStale,
+        dataStale: chosen.dataStale,
+        createdAt: chosen.createdAt,
+      })
+    })
+  }
+
+  const candidates = uniqueEvidence(rawCandidates)
+  const syncedEvidence = Object.values(data.reviewEvidence ?? {})
+    .filter(item => item && typeof item === 'object' && item.id)
+    .map(item => ({
+      ...item,
+      reportAvailable: groupedByArticle.get(item.articleKey)?.some(r => r.version === item.reportVersion) ?? false,
+    }))
+  for (const ev of syncedEvidence) {
+    if (!ev.reportAvailable) counts.evicted += 1
+  }
+  const missingReviewArticles = articles
+    .filter(row => !coveredArticles.has(row.key))
+    .map(row => ({
+      key: row.key,
+      title: row.title,
+      publishedAt: row.publishedAt,
+      matched: Boolean(row.matched),
+      articleId: row.articleId ?? null,
+      topic: detailByArticleKey.get(row.key)?.topic || '',
+    }))
+
+  return { candidates, syncedEvidence, missingReviewArticles, counts }
+}
+
+export async function resolveReviewNoteExcerpt(deps, { articleKey, version, noteIndex, excerpt = null }) {
+  const { insightsStore, store } = deps
+  const [data, state, cacheData] = await Promise.all([
+    insightsStore.read(),
+    store.read(),
+    getReviewCache(store).read(),
+  ])
+  const view = buildInsights(data, state.articles)
+  const articles = view.articles ?? []
+  const row = articles.find(r => r.key === articleKey) ?? null
+  const draft = row?.articleId ? state.articles.find(d => d.id === row.articleId) : null
+  const detail = (view.details ?? []).find(d => d.articleKey === articleKey) ?? null
+
+  const matches = (cacheData.items ?? [])
+    .map(item => {
+      const ident = recoverCacheIdentity(item, articles)
+      return ident ? { ...item, ...ident } : null
+    })
+    .filter(item => item && item.articleKey === articleKey && item.mode !== 'data')
+
+  const chosen = version ? matches.find(m => m.version === version) : selectArticleReport(matches)
+  if (!chosen) throw invalid('找不到对应的本机复盘报告，请先生成单篇复盘后再保留证据。', 404)
+  if (chosen.mode === 'draft' && row && draft) {
+    const liveSrcId = currentDraftSourceId(row, draft)
+    if (liveSrcId && chosen.sourceId && liveSrcId !== chosen.sourceId) {
+      throw invalid('原稿正文已改动，这份报告的引文已失效，请重新复盘后再保留证据。', 409)
+    }
+  }
+  const idx = Number(noteIndex)
+  const notes = Array.isArray(chosen.review?.notes) ? chosen.review.notes : []
+  if (!Number.isInteger(idx) || idx < 0 || idx >= notes.length) {
+    throw invalid('找不到指定的批注位置。', 404)
+  }
+  const note = notes[idx]
+  if (!['保留', '优化', '重写'].includes(note?.decision)) {
+    throw invalid('「核对」项不能直接作为跨篇写作证据。', 400)
+  }
+  const originalQuote = String(note.quote ?? '').trim()
+  let finalQuote = originalQuote
+  if (excerpt !== null && excerpt !== undefined && String(excerpt).trim()) {
+    const cleanExcerpt = String(excerpt).trim()
+    if (cleanExcerpt.length > MAX_EXCERPT_LENGTH) {
+      throw invalid(`短引文不能超过 ${MAX_EXCERPT_LENGTH} 字，请截取连续片段。`, 400)
+    }
+    if (!originalQuote.includes(cleanExcerpt)) {
+      throw invalid('截取的短引文必须来自原批注中的连续原句。', 400)
+    }
+    finalQuote = cleanExcerpt
+  } else if (finalQuote.length > MAX_EXCERPT_LENGTH) {
+    throw invalid(`原批注引文超过 ${MAX_EXCERPT_LENGTH} 字，请先选取连续片段再保留。`, 400)
+  }
+  return {
+    id: `ev_${hash(JSON.stringify([articleKey, note.part ?? '', finalQuote])).slice(0, 16)}`,
+    articleKey,
+    title: chosen.title || row?.title || '',
+    publishedAt: row?.publishedAt ?? null,
+    topic: detail?.topic || draft?.reviewTopic || '',
+    part: note.part ?? '',
+    decision: note.decision,
+    summary: String(note.summary ?? '').trim(),
+    quote: finalQuote,
+    sourceType: chosen.mode === 'draft' ? '关联稿摘录' : '粘贴正文摘录',
+    reportVersion: chosen.version,
+    noteIndex: idx,
+  }
 }
 
 // 收藏按稳定 ID 合并到 insights.json，旧文件只读迁移，避免已删除的经验再次出现。

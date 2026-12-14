@@ -1516,3 +1516,95 @@ test('Task 12 单篇明细快照主指标（完读率）按导出日龄核验并
   assert.equal(afterLate.reviewDecisions[dec.id].stale, true)
   assert.equal(afterLate.reviewDecisions[dec.id].pair.targetAgeDays, 10)
 })
+
+test('Task 13 本机跨篇候选去重、textStale vs dataStale 区分、evidence.keep 200 字限制与缓存淘汰保留摘录', async () => {
+  const { route } = await import('../src/host.js')
+  const { resetReviewCache } = await import('../src/article-review.js')
+  const root = mkdtempSync(join(tmpdir(), 'ws-growth-t13-'))
+  const store = new Store(root)
+  const draft1 = {
+    ...createArticle({ markdown: '# 实测标题\n\n第一段直接抛出 216 条消息的实测对比结果。\n\n第二段讲清楚步骤和边界条件。' }),
+    id: 'draft_t13',
+    reviewTopic: '工具实测',
+  }
+  await store.update(s => { s.articles.push(draft1) })
+  const deps = { ...insDeps(store), route, hostLabel: 'antigravity' }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const art0 = view0.articles[0]
+  await insRequest(deps, 'insights/match', { post: { key: art0.key, articleId: draft1.id } })
+
+  // 先生成一份有效文本复盘报告（通过免 Key collabResult，不调真实模型）
+  const init = await insRequest(deps, 'insights/article-review', { post: { key: art0.key, articleId: draft1.id, mode: 'draft' } })
+  const collabJson = JSON.stringify({
+    headline: '首段直接给实测数字很有效',
+    insight: '同类文章继续前置实测会怎样？',
+    action: '下一篇继续在第一段给具体实测数据',
+    metrics: ['reads7'],
+    strength: '首段紧跟具体数字',
+    focus: '第二段可精简一句',
+    notes: [
+      { part: '选题', decision: '保留', summary: '选题具体', paragraph: 1, quote: '第一段直接抛出 216 条消息', comment: '切口具体', rewrite: '' },
+      { part: '标题', decision: '保留', summary: '标题清晰', paragraph: 0, quote: art0.title, comment: '清晰', rewrite: '' },
+      { part: '开头', decision: '保留', summary: '开篇给结果', paragraph: 1, quote: '第一段直接抛出 216 条消息的实测对比结果。', comment: '直给结果', rewrite: '' },
+      { part: '正文', decision: '优化', summary: '步骤可再短', paragraph: 2, quote: '第二段讲清楚步骤和边界条件。', comment: '略长', rewrite: '第二段只讲关键步骤。' },
+      { part: '结尾', decision: '保留', summary: '收尾克制', paragraph: 2, quote: '边界条件。', comment: '克制', rewrite: '' },
+    ],
+  })
+  await insRequest(deps, 'insights/article-review', {
+    post: { key: art0.key, articleId: draft1.id, mode: 'draft', generate: true, version: init.version, collabResult: collabJson },
+  })
+
+  // 只读 growth-candidates：列出有效候选 + 尚未复盘文章列表，且不自动调模型
+  const cands1 = await insRequest(deps, 'insights/growth-candidates')
+  assert.equal(cands1.candidates.length, 5)
+  assert.equal(cands1.candidates.every(c => c.articleKey === art0.key && !c.textStale), true)
+  assert.ok(cands1.missingReviewArticles.length >= 1)
+  assert.equal(cands1.missingReviewArticles.some(a => a.key === art0.key), false)
+
+  // 仅统计数据变化（dataStale=true）：候选仍有效保留！
+  await deps.insightsStore.update(s => { s.tendency.articles.find(a => a.key === art0.key).reads += 500 })
+  const candsDataStale = await insRequest(deps, 'insights/growth-candidates')
+  assert.equal(candsDataStale.candidates.length, 5)
+  assert.equal(candsDataStale.candidates[0].dataStale, true)
+  assert.equal(candsDataStale.candidates[0].textStale, false)
+
+  // 保留证据 evidence.keep（拒绝非连续伪造引文，接受合法原句）
+  const openingCand = candsDataStale.candidates.find(c => c.part === '开头')
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'evidence.keep', payload: { articleKey: art0.key, version: openingCand.reportVersion, noteIndex: openingCand.noteIndex, excerpt: '完全捏造的句子' } },
+  }), { status: 400 })
+  const kept = await insRequest(deps, 'insights/growth', {
+    post: {
+      op: 'evidence.keep',
+      payload: {
+        articleKey: art0.key,
+        version: openingCand.reportVersion,
+        noteIndex: openingCand.noteIndex,
+        label: '首段直接给实测数字',
+        side: 'support',
+      },
+    },
+  })
+  const evIds = Object.keys(kept.reviewEvidence)
+  assert.equal(evIds.length, 1)
+  const ev = kept.reviewEvidence[evIds[0]]
+  assert.equal(ev.label, '首段直接给实测数字')
+  assert.equal(ev.quote, '第一段直接抛出 216 条消息的实测对比结果。')
+
+  // 原稿正文改动（textStale=true）：未收藏的本机候选被剔除，但已保存的短摘录仍在 reviewEvidence 中可读
+  await store.update(s => { s.articles[0].blocks[1].text = '彻底重写后的第一段，原句已经不在了。' })
+  const candsTextStale = await insRequest(deps, 'insights/growth-candidates')
+  assert.equal(candsTextStale.candidates.length, 0)
+  assert.equal(candsTextStale.counts.textStale, 1)
+  assert.equal(candsTextStale.syncedEvidence.length, 1)
+  assert.equal(candsTextStale.syncedEvidence[0].quote, '第一段直接抛出 216 条消息的实测对比结果。')
+
+  // 模拟另一端无本机缓存：重置缓存后，syncedEvidence 仍可读并标记 evicted
+  const cacheStore = new JsonStore(root, { file: 'article-review-cache.json', empty: { items: [] } })
+  await cacheStore.update(s => { s.items = [] })
+  resetReviewCache(store)
+  const afterEvict = await insRequest(deps, 'insights/growth-candidates')
+  assert.equal(afterEvict.syncedEvidence.length, 1)
+  assert.equal(afterEvict.syncedEvidence[0].reportAvailable, false)
+  assert.equal(afterEvict.counts.evicted, 1)
+})

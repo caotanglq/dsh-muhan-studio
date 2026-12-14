@@ -403,6 +403,9 @@ export function buildInsights(state, drafts, range = 'all') {
     }
     reviewDecisions[id] = { ...dec, stale }
   }
+  const reviewEvidence = state.reviewEvidence && typeof state.reviewEvidence === 'object' && !Array.isArray(state.reviewEvidence)
+    ? state.reviewEvidence
+    : {}
   return {
     hasData: Boolean(tendency || state.growth || details.length),
     details,
@@ -411,6 +414,7 @@ export function buildInsights(state, drafts, range = 'all') {
     draftReferences,
     primaryAttemptByDraft,
     reviewDecisions,
+    reviewEvidence,
     topicOptions: [...new Set([
       ...details.map(d => String(d.topic ?? '').trim()),
       ...drafts.map(d => String(d.reviewTopic ?? '').trim()),
