@@ -52,7 +52,7 @@ import { END_MARK_STYLE_IDS, IMAGE_FRAME_STYLE_IDS, normalizeEndMark, normalizeI
 import { isLibraryPath, routeLibrary } from './library-routes.js'
 import { normalizeHex } from './custom-theme.js'
 import { ensureMigratedLessons, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache } from './article-review.js'
-import { newAttemptFields, normalizePrimaryMetric, REVIEW_PARTS } from './review-growth/attempts.js'
+import { newAttemptFields, normalizePrimaryMetric, recordUse, REVIEW_PARTS } from './review-growth/attempts.js'
 import { normalizeReviewTopic, REFERENCE_STATES, referenceKey } from './review-growth/references.js'
 import { applyRule, buildInsights, enrichRows, EXPERIMENT_RESULTS, importData, INSIGHTS_EMPTY, previewRule } from './insights.js'
 import { acquireJobLeaseSync, busyLeaseMessage, createJobOwner, disposeJobOwner, hasAnyActiveJobLeaseSync, readActiveJobLeaseSync } from './job-lease.js'
@@ -2199,6 +2199,38 @@ export async function route(deps, req, res) {
           }
           if (existing && existing.state === nextState && expectedRevision === undefined) return
           refs[key] = { draftId, lessonId, state: nextState, revision: curRev + 1 }
+        })
+        return json(res, 200, await insightsView(deps, body.range))
+      }
+      if (op === 'attempt.use') {
+        const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+        const adoption = payload.adoption
+        const actual = payload.actual === undefined ? '' : payload.actual
+        const expectedRevision = payload.expectedRevision
+        if (!id || !['pending', 'used', 'skipped'].includes(adoption) || typeof actual !== 'string' || actual.trim().length > 300) {
+          throw Object.assign(new Error('采用信息有误'), { status: 400 })
+        }
+        if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 0)) {
+          throw Object.assign(new Error('无效的版本号'), { status: 400 })
+        }
+        await deps.insightsStore.update(state => {
+          const items = state.experiments ?? []
+          const idx = items.findIndex(e => e.id === id)
+          if (idx === -1) throw Object.assign(new Error('找不到这条尝试'), { status: 404 })
+          const exp = items[idx]
+          if (!exp.draftId) throw Object.assign(new Error('请先为这条尝试关联目标稿件'), { status: 400 })
+          if (payload.draftId && payload.draftId !== exp.draftId) {
+            throw Object.assign(new Error('目标稿件不匹配'), { status: 400 })
+          }
+          if (exp.result) {
+            throw Object.assign(new Error('这条尝试已有判断，请先重新打开后再修改采用记录'), { status: 409 })
+          }
+          const curRev = exp.revision ?? 0
+          if (expectedRevision !== undefined && expectedRevision !== curRev) {
+            throw Object.assign(new Error('这条尝试已被其他操作更新，请刷新后重试'), { status: 409 })
+          }
+          items[idx] = recordUse(exp, adoption, actual)
+          state.experiments = items
         })
         return json(res, 200, await insightsView(deps, body.range))
       }

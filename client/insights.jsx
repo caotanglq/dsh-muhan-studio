@@ -3,7 +3,7 @@
 import React from 'react'
 import { PRIMARY_METRIC_LABELS, PRIMARY_METRICS } from '../src/review-growth/attempts.js'
 import { compareArticle, diagnoseArticle } from './article-score.js'
-import { applyInsightRule, closeInsightRule, importInsights, loadInsights, matchInsightDetail, previewInsightRule, saveInsightExperiment, setInsightDetailTopic, setState, useStudio } from './state.js'
+import { applyInsightRule, closeInsightRule, importInsights, loadInsights, matchInsightDetail, mutateGrowth, previewInsightRule, saveInsightExperiment, setInsightDetailTopic, setState, useStudio } from './state.js'
 import { AnimatedNumber, SlidingTabs, scrollBehavior, useDialogClose } from './motion.jsx'
 import { EXPERIMENT_RESULTS, STAGE_ACTIONS, articleVerdicts, buildGaps, experimentProgress, overviewLine, scoreFeedback } from './review-model.js'
 import { ArticleList } from './review-articles.jsx'
@@ -228,6 +228,24 @@ function ExperimentCard({ experiment, source, details, drafts, experiments = [],
       <button className="ws-review-btn" type="submit" disabled={Boolean(pending) || !clean || !dirty || Boolean(draftId && !savedDraft)}>{experiment ? '保存修改' : '保存这条尝试'}</button>
     </form>
     {saved && !dirty ? <p className="ws-muted ws-small" role="status">已保存到复盘首页的「写作尝试」。</p> : null}
+    {experiment && experiment.draftId && !experiment.result && !dirty ? (
+      <div className="ws-ins-adoption-row">
+        <span className="ws-muted ws-small">
+          采用状态：{experiment.adoption === 'used' ? `已采用${experiment.actual ? `（${experiment.actual}）` : ''}` : experiment.adoption === 'skipped' ? '本次没试' : '尚未确认'}
+        </span>
+        <div className="ws-review-diag-actions">
+          {experiment.adoption !== 'used' ? (
+            <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void mutateGrowth('attempt.use', { id: experiment.id, draftId: experiment.draftId, adoption: 'used', actual: experiment.actual ?? '', expectedRevision: experiment.revision ?? 0 })}>我已采用</button>
+          ) : null}
+          {experiment.adoption !== 'skipped' ? (
+            <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void mutateGrowth('attempt.use', { id: experiment.id, draftId: experiment.draftId, adoption: 'skipped', actual: '', expectedRevision: experiment.revision ?? 0 })}>本次没试</button>
+          ) : null}
+          {experiment.adoption === 'used' || experiment.adoption === 'skipped' ? (
+            <button type="button" className="ws-link" disabled={Boolean(pending)} onClick={() => void mutateGrowth('attempt.use', { id: experiment.id, draftId: experiment.draftId, adoption: 'pending', actual: '', expectedRevision: experiment.revision ?? 0 })}>撤销</button>
+          ) : null}
+        </div>
+      </div>
+    ) : null}
     {experiment && !dirty ? <>
       {sourceWindow && next ? <>
         <p className="ws-muted ws-small">两篇都按发表后 7 天比较（含发表当天）。分享比例为分享日累计 ÷ 阅读日累计。</p>

@@ -23,3 +23,16 @@ export function newAttemptFields(methodId, primaryMetric = null) {
   const cleanMetric = normalizePrimaryMetric(primaryMetric)
   return { methodId: methodId.trim(), primaryMetric: cleanMetric, adoption: 'pending', actual: '', revision: 1 }
 }
+
+export function recordUse(row, adoption, actual = '') {
+  if (!row?.draftId || !['pending', 'used', 'skipped'].includes(adoption)
+      || typeof actual !== 'string' || actual.trim().length > 300) {
+    throw new TypeError('采用信息有误')
+  }
+  return {
+    ...row,
+    adoption,
+    actual: adoption === 'used' ? actual.trim() : '',
+    revision: (row.revision ?? 0) + 1,
+  }
+}

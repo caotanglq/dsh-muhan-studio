@@ -22,7 +22,7 @@ export function InsightsContextCard({ article }) {
     [article.publishedAt, article.id, insights],
   )
   if (!context) return null
-  const { attempts, pinnedReferences, pickableLessons, lessons, opening } = context
+  const { attempts, attemptMetaById = {}, pinnedReferences, pickableLessons, lessons, opening } = context
   const topicOptions = insights?.topicOptions ?? []
   const topicDirty = topicInput.trim() !== (article.reviewTopic ?? '')
   const seed = ({ action, quote = '' }) => setState({
@@ -70,6 +70,9 @@ export function InsightsContextCard({ article }) {
           <AttemptItem
             key={item.id}
             item={item}
+            meta={attemptMetaById[item.id] ?? { adoption: 'pending', actual: '', revision: 0 }}
+            draftId={article.id}
+            busy={pending === 'insights/growth'}
             from={from(item)}
             onSeed={() => seed({ action: item.action })}
             onJump={() => jump(item)}
@@ -168,11 +171,14 @@ export function InsightsContextCard({ article }) {
   </section>
 }
 
-// 「这篇要试」一条：正文最多 3 行，超出时才出现展开/收起，只控制这一条。
-function AttemptItem({ item, from, onSeed, onJump }) {
+// 「这篇要试」一条：正文最多 3 行，超出时才出现展开/收起；支持明确确认采用/实际有变/本次没试/撤销。
+function AttemptItem({ item, meta, draftId, busy, from, onSeed, onJump }) {
   const [open, setOpen] = React.useState(false)
   const [overflowing, setOverflowing] = React.useState(false)
+  const [editingActual, setEditingActual] = React.useState(false)
+  const [actualText, setActualText] = React.useState(meta?.actual ?? '')
   const ref = React.useRef(null)
+  React.useEffect(() => { setActualText(meta?.actual ?? '') }, [meta?.actual, item.id])
   React.useLayoutEffect(() => {
     const el = ref.current
     if (!el) return undefined
@@ -183,12 +189,51 @@ function AttemptItem({ item, from, onSeed, onJump }) {
     observer.observe(el)
     return () => observer.disconnect()
   }, [item.action, open])
+  const adoption = meta?.adoption ?? 'pending'
+  const submitUse = async (nextAdoption, nextActual = '') => {
+    const ok = await mutateGrowth('attempt.use', {
+      id: item.id,
+      draftId,
+      adoption: nextAdoption,
+      actual: nextActual,
+      expectedRevision: meta?.revision ?? 0,
+    })
+    if (ok) setEditingActual(false)
+  }
   return <li>
     <p ref={ref} className={`ws-ctx-action${open ? '' : ' ws-pp-clamp'}`}>{item.action}</p>
     {from}
+    {adoption === 'used' ? (
+      <p className="ws-ctx-adopted" role="status">
+        <strong>已采用</strong>
+        {meta?.actual ? <span> · {meta.actual}</span> : null}
+      </p>
+    ) : null}
+    {editingActual ? (
+      <form className="ws-ctx-actual-form" onSubmit={e => { e.preventDefault(); void submitUse('used', actualText) }}>
+        <input
+          type="text"
+          maxLength={300}
+          value={actualText}
+          disabled={busy}
+          placeholder="写一句本篇实际怎么改的（可选）"
+          onChange={e => setActualText(e.target.value)}
+        />
+        <button type="submit" className="ws-link" disabled={busy}>确认采用</button>
+        <button type="button" className="ws-link" disabled={busy} onClick={() => setEditingActual(false)}>取消</button>
+      </form>
+    ) : null}
     <div className="ws-ctx-actions">
       {overflowing || open ? <button type="button" className="ws-link" aria-expanded={open} onClick={() => setOpen(v => !v)}>{open ? '收起' : '展开'}</button> : null}
       <button type="button" className="ws-link" onClick={onSeed}>改稿时带上</button>
+      {adoption !== 'used' ? <>
+        <button type="button" className="ws-link" disabled={busy} onClick={() => void submitUse('used', '')}>我已采用</button>
+        <button type="button" className="ws-link" disabled={busy} onClick={() => setEditingActual(v => !v)}>实际有变</button>
+        <button type="button" className="ws-link" disabled={busy} onClick={() => void submitUse('skipped', '')}>本次没试</button>
+      </> : <>
+        <button type="button" className="ws-link" disabled={busy} onClick={() => setEditingActual(v => !v)}>改实际做法</button>
+        <button type="button" className="ws-link" disabled={busy} onClick={() => void submitUse('pending', '')}>撤销</button>
+      </>}
       {item.sourceKey && <button type="button" className="ws-link" onClick={onJump}>看原稿复盘</button>}
     </div>
   </li>

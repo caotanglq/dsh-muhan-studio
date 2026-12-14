@@ -296,3 +296,28 @@ test('临期备稿区分已过期、当天和未来，跨年排期显示年份',
   assert.deepEqual(groups[0].items.map(item => proofMetric(item, now)), ['已过 1 天', '今天到期', '还剩 3 天'])
   assert.equal(proofMetric({ kind: 'overdue', scheduledFor: at(1, 8) }, new Date(2027, 0, 1)), '2026/12/01 08:00')
 })
+
+test('Task 6 今日台排除本次没试（skipped）的尝试，保留旧无 adoption 记录', () => {
+  const week = start => Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(`${start}T00:00:00Z`)
+    d.setUTCDate(d.getUTCDate() + i)
+    return { channel: '全部', date: d.toISOString().slice(0, 10), reads: 100, shares: 5 }
+  })
+  const details = [
+    { key: 'src', title: '原稿', publishedAt: '2026-11-01', draftId: 'a0', daily: week('2026-11-01') },
+    { key: 'nxt', title: '新稿', publishedAt: '2026-11-10', draftId: 'a1', daily: week('2026-11-10') },
+  ]
+  const { items } = buildToday({
+    now,
+    articles: [],
+    insights: {
+      articles: [],
+      details,
+      experiments: [
+        { id: 'e_skip', sourceKey: 'src', draftId: 'a1', action: '跳过项', result: null, adoption: 'skipped' },
+        { id: 'e_legacy', sourceKey: 'src', draftId: 'a1', action: '旧尝试', result: null },
+      ],
+    },
+  })
+  assert.deepEqual(items.map(x => x.id), ['experiment:e_legacy'])
+})

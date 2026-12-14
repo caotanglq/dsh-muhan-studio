@@ -105,7 +105,7 @@ function collectToday({ articles, placeholders, insights = null, now = Date.now(
 
   // 新稿明细的挑选规则与 client/insights.jsx 的 ExperimentCard 保持一致。
   for (const item of experiments) {
-    if (!item || item.result || !item.draftId) continue
+    if (!item || item.result || !item.draftId || item.adoption === 'skipped') continue
     const source = details.find(row => row?.key === item.sourceKey)
     if (!source || !week(source)) continue
     const next = details.some(row => row?.draftId === item.draftId && row.key !== source.key

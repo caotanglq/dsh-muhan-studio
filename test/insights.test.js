@@ -913,3 +913,61 @@ test('Task 5 未发表稿 reviewTopic 题材标签读写、与明细双向补齐
   const withTitleNote = await getCollabPrompt({ store, root: store.root, task: 'titles', articleId: draft.id, params: { attemptNote: '标题前半句给数字' } })
   assert.match(withTitleNote.user, /标题前半句给数字/)
 })
+
+test('Task 6 实际采用、撤销、本次没试与版本/已判断保护（无明细无模型可独立完成）', async () => {
+  const { route } = await import('../src/host.js')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ws-growth-t6-')))
+  const nextDraft = { ...createArticle({ title: '下一篇实测稿' }), id: 'draft_next' }
+  await store.update(s => { s.articles.push(nextDraft) })
+  const deps = { ...insDeps(store), route }
+  const view0 = await insRequest(deps, 'insights/import?name=t.xls', { raw: tendencyXls() })
+  const { key, title } = view0.articles[0]
+
+  // 无单篇明细、无模型：收藏 -> 带入参考 -> 记尝试 -> 手动确认采用 -> 撤销 -> 跳过
+  const [lesson] = await insRequest(deps, 'insights/review-lessons', {
+    post: { key, title, text: '首段直接给实测数字', part: '开头', quote: '216 条消息' },
+  })
+  await insRequest(deps, 'insights/growth', {
+    post: { op: 'reference.set', payload: { draftId: nextDraft.id, lessonId: lesson.id, state: 'pinned' } },
+  })
+  const created = await insRequest(deps, 'insights/experiment', {
+    post: { sourceArticleKey: key, action: '首段先放实测截图', draftId: nextDraft.id, lessonId: lesson.id },
+  })
+  const exp = created.experiments[0]
+  assert.equal(exp.adoption, 'pending')
+  assert.equal(exp.revision, 1)
+
+  const used = await insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: exp.id, draftId: nextDraft.id, adoption: 'used', actual: '第二段放了对比截图', expectedRevision: 1 } },
+  })
+  assert.equal(used.experiments[0].adoption, 'used')
+  assert.equal(used.experiments[0].actual, '第二段放了对比截图')
+  assert.equal(used.experiments[0].revision, 2)
+
+  // 过时版本号返回 409
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: exp.id, draftId: nextDraft.id, adoption: 'skipped', expectedRevision: 1 } },
+  }), { status: 409 })
+
+  // 撤销回 pending，再标记本次没试 skipped（清空 actual）
+  const undone = await insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: exp.id, draftId: nextDraft.id, adoption: 'pending', expectedRevision: 2 } },
+  })
+  assert.equal(undone.experiments[0].adoption, 'pending')
+  assert.equal(undone.experiments[0].actual, '')
+  const skipped = await insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: exp.id, draftId: nextDraft.id, adoption: 'skipped', expectedRevision: 3 } },
+  })
+  assert.equal(skipped.experiments[0].adoption, 'skipped')
+
+  // 已有判断的尝试拒绝直接改采用态（409）
+  await deps.insightsStore.update(s => { s.experiments[0].result = 'repeat' })
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'attempt.use', payload: { id: exp.id, draftId: nextDraft.id, adoption: 'used', expectedRevision: 4 } },
+  }), { status: 409 })
+
+  // 刷新重读，原句参考与采用记录都在
+  const reloaded = await insRequest(deps, 'insights/data')
+  assert.equal(reloaded.savedLessons[lesson.id].quote, '216 条消息')
+  assert.equal(Object.keys(reloaded.draftReferences).length, 1)
+})
