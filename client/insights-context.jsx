@@ -32,7 +32,7 @@ export function InsightsContextCard({ article }) {
     [article.publishedAt, article.id, article.reviewTopic, insights],
   )
   if (!context) return null
-  const { attempts, attemptMetaById = {}, primaryAttemptId = null, pinnedReferences, suggestedReferences = [], pickableLessons, lessons, opening } = context
+  const { attempts, attemptMetaById = {}, primaryAttemptId = null, pinnedReferences, suggestedReferences = [], principles = [], pickableLessons, lessons, opening } = context
   const existingPrimaryAttempt = primaryAttemptId ? attempts.find(item => item.id === primaryAttemptId) : null
   const topicOptions = insights?.topicOptions ?? []
   const topicDirty = topicInput.trim() !== (article.reviewTopic ?? '')
@@ -120,6 +120,53 @@ export function InsightsContextCard({ article }) {
             onSeed={() => seed({ action: item.action })}
             onJump={() => jump(item)}
           />
+        ))}
+      </ul>
+    </div> : null}
+
+    {principles.length ? <div className="ws-ctx-group">
+      <h3>个人写作准则（{article.reviewTopic}）</h3>
+      {attempts.length ? (
+        <p className="ws-muted ws-small">优先级：当前指令 &gt; 本篇想试 &gt; 个人准则；如冲突请按本篇需要自选，不会自动修改技能或正文。</p>
+      ) : null}
+      <ul className="ws-ctx-ref-list">
+        {principles.map(p => (
+          <li key={p.id} className="ws-ctx-ref-item">
+            <div className="ws-ctx-ref-head">
+              <span className="ws-ctx-part">{p.origin === 'manual' ? '自己定的' : p.scope}</span>
+              <p className="ws-ctx-action"><strong>{p.name}</strong>：{p.action}</p>
+            </div>
+            {p.exception ? <p className="ws-muted ws-small">例外：{p.exception}</p> : null}
+            {p.lastUsedAt ? <span className="ws-muted ws-small">上次使用：{new Date(p.lastUsedAt).toLocaleDateString('zh-CN')}</span> : null}
+            <div className="ws-ctx-actions">
+              <button
+                type="button"
+                className="ws-link"
+                onClick={() => {
+                  seed({ action: p.exception ? `${p.action}（例外：${p.exception}）` : p.action })
+                  void mutateGrowth('principle.markUsed', { id: p.id })
+                }}
+              >
+                改稿时带上
+              </button>
+              <button
+                type="button"
+                className="ws-link"
+                disabled={pending === 'insights/growth'}
+                onClick={() => void mutateGrowth('principle.dismiss', { draftId: article.id, principleId: p.id, dismissed: true })}
+              >
+                本篇隐藏
+              </button>
+              <button
+                type="button"
+                className="ws-link"
+                disabled={pending === 'insights/growth'}
+                onClick={() => void mutateGrowth('principle.toggle', { id: p.id, enabled: false, expectedRevision: p.revision ?? 0 })}
+              >
+                暂停这条准则
+              </button>
+            </div>
+          </li>
         ))}
       </ul>
     </div> : null}

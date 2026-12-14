@@ -5,7 +5,7 @@ import { fetchGrowthCandidates, mutateGrowth } from './state.js'
 
 const WINDOW_MODES = [['90', '近 90 天'], ['all', '全部']]
 
-export function ReviewMethods({ insights, pending, onOpenArticle = null, principlesSlot = null, onInvitePrinciple = null }) {
+export function ReviewMethods({ insights, pending, onOpenArticle = null }) {
   const [windowMode, setWindowMode] = React.useState('90')
   const [topicFilter, setTopicFilter] = React.useState('')
   const [expanded, setExpanded] = React.useState(false)
@@ -19,9 +19,51 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null, princip
   const [editingEvId, setEditingEvId] = React.useState(null)
   const [editEvLabel, setEditEvLabel] = React.useState('')
   const [editEvSide, setEditEvSide] = React.useState('support')
+  const [priFormOpen, setPriFormOpen] = React.useState(false)
+  const [priEditing, setPriEditing] = React.useState(null)
+  const [priName, setPriName] = React.useState('')
+  const [priScope, setPriScope] = React.useState('')
+  const [priAction, setPriAction] = React.useState('')
+  const [priException, setPriException] = React.useState('')
+  const [priEvidenceIds, setPriEvidenceIds] = React.useState([])
   const reqSeqRef = React.useRef(0)
 
   const reviewEvidence = insights?.reviewEvidence ?? {}
+  const principlesList = React.useMemo(
+    () => Object.values(insights?.writingPrinciples ?? {}).filter(p => p && p.id)
+      .sort((a, b) => Number(Boolean(b.enabled)) - Number(Boolean(a.enabled)) || String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))),
+    [insights?.writingPrinciples],
+  )
+  const openPrincipleDraft = ({ id = null, revision = undefined, name = '', scope = '', action = '', exception = '', evidenceIds = [] } = {}) => {
+    setPriEditing(id ? { id, revision } : null)
+    setPriName(name)
+    setPriScope(scope)
+    setPriAction(action)
+    setPriException(exception)
+    setPriEvidenceIds(evidenceIds)
+    setPriFormOpen(true)
+  }
+  const submitPrinciple = async event => {
+    event.preventDefault()
+    const ok = await mutateGrowth('principle.save', {
+      ...(priEditing ? { id: priEditing.id, expectedRevision: priEditing.revision } : {}),
+      name: priName,
+      scope: priScope,
+      action: priAction,
+      exception: priException,
+      evidenceIds: priEvidenceIds,
+    })
+    if (ok) {
+      setPriFormOpen(false)
+      setPriEditing(null)
+      setPriName('')
+      setPriScope('')
+      setPriAction('')
+      setPriException('')
+      setPriEvidenceIds([])
+    }
+  }
+  const onInvitePrinciple = seed => openPrincipleDraft(seed)
   const existingLabels = React.useMemo(
     () => [...new Set(Object.values(reviewEvidence).map(e => String(e?.label ?? '').trim()).filter(Boolean))],
     [reviewEvidence],
@@ -464,7 +506,76 @@ export function ReviewMethods({ insights, pending, onOpenArticle = null, princip
         </div>
       ) : null}
 
-      {principlesSlot}
+      <section className="ws-methods-group" aria-label="个人写作准则">
+        <div className="ws-ins-block-head">
+          <h4>个人写作准则（按题材触发，默认暂停，不改写入技能）</h4>
+          <button type="button" className="ws-link" onClick={() => (priFormOpen ? setPriFormOpen(false) : openPrincipleDraft({ scope: topicFilter }))}>
+            {priFormOpen ? '收起表单' : '手动新建准则'}
+          </button>
+        </div>
+        {priFormOpen ? (
+          <form className="ws-ins-decision-form" onSubmit={submitPrinciple}>
+            <label>准则名称（60 字以内）
+              <input type="text" maxLength={60} required value={priName} placeholder="如：实测成果前置" onChange={e => setPriName(e.target.value)} />
+            </label>
+            <label>适用题材场景（必选，与草稿「题材标签」精确匹配）
+              <input type="text" maxLength={40} required list="ws-pri-scope-list" value={priScope} placeholder="如：工具实测" onChange={e => setPriScope(e.target.value)} />
+              <datalist id="ws-pri-scope-list">{topicOptions.map(t => <option key={t} value={t} />)}</datalist>
+            </label>
+            <label>具体做法（300 字以内）
+              <textarea rows={2} maxLength={300} required value={priAction} placeholder="如：前两段先让读者看见成果，再讲背景与步骤" onChange={e => setPriAction(e.target.value)} />
+            </label>
+            <label>例外条件（可选，300 字以内）
+              <textarea rows={2} maxLength={300} value={priException} placeholder="如：涉及账号安全时，先说清风险再给操作步骤" onChange={e => setPriException(e.target.value)} />
+            </label>
+            <p className="ws-muted ws-small">
+              {priEvidenceIds.length ? `关联 ${priEvidenceIds.length} 条已保存证据` : '无来源证据，将标记为「自己定的」'}；新建后默认暂停，由你确认后才在适用草稿侧栏提醒。
+            </p>
+            <div className="ws-review-diag-actions">
+              <button type="submit" className="ws-review-btn" disabled={Boolean(pending)}>保存准则</button>
+              <button type="button" className="ws-link" onClick={() => setPriFormOpen(false)}>取消</button>
+            </div>
+          </form>
+        ) : null}
+        {principlesList.length ? (
+          <ul className="ws-methods-ev-list">
+            {principlesList.map(p => (
+              <li key={p.id} className="ws-methods-ev-row">
+                <div className="ws-ins-block-head">
+                  <strong>{p.name}</strong>
+                  <span className="ws-muted ws-small">
+                    适用：{p.scope} · {p.origin === 'manual' ? '自己定的' : `依据 ${p.evidenceIds?.length ?? 0} 条证据`} · {p.needsReview ? '待复核（来源缺失）' : p.enabled ? '已启用' : '已暂停'}
+                  </span>
+                </div>
+                <p className="ws-small">{p.action}</p>
+                {p.exception ? <p className="ws-muted ws-small">例外：{p.exception}</p> : null}
+                {p.lastUsedAt ? <p className="ws-muted ws-small">最近一次明确使用：{new Date(p.lastUsedAt).toLocaleString('zh-CN')}</p> : null}
+                <div className="ws-review-diag-actions">
+                  {p.needsReview ? (
+                    <button type="button" className="ws-link" disabled={Boolean(pending)}
+                      onClick={() => void mutateGrowth('principle.toggle', { id: p.id, enabled: true, confirmReview: true, expectedRevision: p.revision ?? 0 })}>
+                      确认来源变化并恢复启用
+                    </button>
+                  ) : (
+                    <button type="button" className="ws-link" disabled={Boolean(pending)}
+                      onClick={() => void mutateGrowth('principle.toggle', { id: p.id, enabled: !p.enabled, expectedRevision: p.revision ?? 0 })}>
+                      {p.enabled ? '暂停' : '确认启用'}
+                    </button>
+                  )}
+                  <button type="button" className="ws-link" disabled={Boolean(pending)}
+                    onClick={() => openPrincipleDraft({ id: p.id, revision: p.revision, name: p.name, scope: p.scope, action: p.action, exception: p.exception ?? '', evidenceIds: p.evidenceIds ?? [] })}>
+                    编辑 / 补例外
+                  </button>
+                  <button type="button" className="ws-link" disabled={Boolean(pending)}
+                    onClick={() => void mutateGrowth('principle.delete', { id: p.id })}>
+                    删除
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="ws-muted ws-small">还没有个人写作准则。可以从上方达标规律整理，或随时点「手动新建准则」。</p>}
+      </section>
     </div>
   )
 }

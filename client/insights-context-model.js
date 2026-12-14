@@ -1,4 +1,5 @@
-// 稿面侧栏「本篇带着什么」卡片的纯函数模型：从复盘视图里挑出和当前稿件有关的尝试、收藏参考、结论和同题材开头。
+// 稿面侧栏「本篇带着什么」卡片的纯函数模型：从复盘视图里挑出和当前稿件有关的尝试、收藏参考、个人准则、结论和同题材开头。
+import { activePrinciples } from '../src/review-growth/principles.js'
 import { normalizeReviewTopic, suggestLessons } from '../src/review-growth/references.js'
 import { compareArticle } from './article-score.js'
 
@@ -72,7 +73,19 @@ export function buildDraftContext({ draftId, insights = null, draftTopic = '' } 
       pinned: pinnedReferences.some(ref => ref.id === item.id),
     }))
 
-  if (!attempts.length && !lessons.length && !pinnedReferences.length) return null
+  const writingPrinciples = dict(insights?.writingPrinciples)
+  const principleDismissals = dict(insights?.principleDismissals)
+  const explicitDraftTopic = normalizeReviewTopic(draftTopic || drafts.find(d => d?.id === draftId)?.reviewTopic || '')
+  const dismissedPrinciples = new Set()
+  for (const row of Object.values(principleDismissals)) {
+    if (row && typeof row === 'object' && row.draftId === draftId && row.principleId) {
+      dismissedPrinciples.add(row.principleId)
+    }
+  }
+  // 个人准则仅匹配未发表稿自身的 reviewTopic，无题材标签绝不推送。
+  const principles = activePrinciples(Object.values(writingPrinciples), explicitDraftTopic, dismissedPrinciples)
+
+  if (!attempts.length && !lessons.length && !pinnedReferences.length && !principles.length) return null
 
   const detailTopicByArticleKey = new Map()
   for (const d of details) {
@@ -171,6 +184,7 @@ export function buildDraftContext({ draftId, insights = null, draftTopic = '' } 
     primaryAttemptId: primaryAttemptId ?? attempts[0]?.id ?? null,
     pinnedReferences,
     suggestedReferences,
+    principles,
     pickableLessons,
     lessons,
     opening: findOpening(attemptRows, details, draftId),

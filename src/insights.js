@@ -407,6 +407,22 @@ export function buildInsights(state, drafts, range = 'all') {
   const reviewEvidence = state.reviewEvidence && typeof state.reviewEvidence === 'object' && !Array.isArray(state.reviewEvidence)
     ? state.reviewEvidence
     : {}
+  const rawPrinciples = state.writingPrinciples && typeof state.writingPrinciples === 'object' && !Array.isArray(state.writingPrinciples)
+    ? state.writingPrinciples
+    : {}
+  const writingPrinciples = {}
+  for (const [id, p] of Object.entries(rawPrinciples)) {
+    if (!p || typeof p !== 'object') continue
+    const missingSource = Array.isArray(p.evidenceIds) && p.evidenceIds.some(evId => !Object.hasOwn(reviewEvidence, evId))
+    writingPrinciples[id] = {
+      ...p,
+      missingSource: Boolean(p.missingSource || missingSource),
+      needsReview: Boolean(p.needsReview || (missingSource && p.missingSource !== true)),
+    }
+  }
+  const principleDismissals = state.principleDismissals && typeof state.principleDismissals === 'object' && !Array.isArray(state.principleDismissals)
+    ? state.principleDismissals
+    : {}
   const methodSummary = summarizeMethodEvidence({
     experiments,
     reviewDecisions,
@@ -424,6 +440,8 @@ export function buildInsights(state, drafts, range = 'all') {
     primaryAttemptByDraft,
     reviewDecisions,
     reviewEvidence,
+    writingPrinciples,
+    principleDismissals,
     methodSummary,
     notePatternSummary,
     topicOptions: [...new Set([

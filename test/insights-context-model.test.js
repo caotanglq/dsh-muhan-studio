@@ -193,3 +193,23 @@ test('Task 7 可选的相关参考：同环节同题材优先、去重、排除�
   byDecidedAt.reviewDecisions.dec_old.decidedAt = '2026-12-08T10:00:00Z'
   assert.equal(buildDraftContext({ draftId: 'a1', insights: byDecidedAt, draftTopic: '工具' }).suggestedReferences.some(r => r.id === 'l_stop'), true)
 })
+
+test('Task 16 稿面个人准则仅按未发表稿 reviewTopic 触发，暂停/待复核/按稿隐藏均不出现', () => {
+  const insights = {
+    details: [],
+    experiments: [],
+    writingPrinciples: {
+      p1: { id: 'p1', name: '成果前置', scope: '工具实测', action: '前两段先放截图', exception: '风险先讲', enabled: true, needsReview: false },
+      p_paused: { id: 'p_paused', name: '已暂停', scope: '工具实测', action: '不该出现', enabled: false, needsReview: false },
+      p_review: { id: 'p_review', name: '待复核', scope: '工具实测', action: '不该出现', enabled: true, needsReview: true },
+      p_other: { id: 'p_other', name: '其他题材', scope: '观点', action: '不该出现', enabled: true, needsReview: false },
+    },
+    principleDismissals: {
+      '["a2","p1"]': { draftId: 'a2', principleId: 'p1', revision: 1 },
+    },
+  }
+  const hit = buildDraftContext({ draftId: 'a1', insights, draftTopic: '工具实测' })
+  assert.deepEqual(hit.principles.map(p => p.id), ['p1'])
+  assert.equal(buildDraftContext({ draftId: 'a2', insights, draftTopic: '工具实测' }), null)
+  assert.equal(buildDraftContext({ draftId: 'a1', insights, draftTopic: '' }), null)
+})

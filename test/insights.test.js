@@ -1608,3 +1608,99 @@ test('Task 13 本机跨篇候选去重、textStale vs dataStale 区分、evidenc
   assert.equal(afterEvict.syncedEvidence[0].reportAvailable, false)
   assert.equal(afterEvict.counts.evicted, 1)
 })
+
+test('Task 16 可暂停的个人准则：默认暂停、手动创建、按稿隐藏、来源缺失待复核与恢复确认', async () => {
+  const { route } = await import('../src/host.js')
+  const { buildDraftContext } = await import('../client/insights-context-model.js')
+  const root = mkdtempSync(join(tmpdir(), 'ws-growth-t16-'))
+  const store = new Store(root)
+  const dTool = { ...createArticle({ title: '工具新稿' }), id: 'd16_tool', reviewTopic: '工具实测' }
+  const dTool2 = { ...createArticle({ title: '另一篇工具新稿' }), id: 'd16_tool2', reviewTopic: '工具实测' }
+  const dOpinion = { ...createArticle({ title: '观点新稿' }), id: 'd16_op', reviewTopic: '观点' }
+  const dNoTopic = { ...createArticle({ title: '无题材新稿' }), id: 'd16_none', reviewTopic: '' }
+  await store.update(s => { s.articles.push(dTool, dTool2, dOpinion, dNoTopic) })
+  const deps = { ...insDeps(store), route }
+
+  // 1) 手动创建准则（无来源 -> origin='manual'），初始默认暂停（enabled=false）
+  const createdManual = await insRequest(deps, 'insights/growth', {
+    post: {
+      op: 'principle.save',
+      payload: {
+        name: '成果前置',
+        scope: '工具实测',
+        action: '前两段先让读者看见成果',
+        exception: '涉及账号安全时先交代风险',
+        evidenceIds: [],
+      },
+    },
+  })
+  const manualPri = Object.values(createdManual.writingPrinciples)[0]
+  assert.equal(manualPri.origin, 'manual')
+  assert.equal(manualPri.enabled, false)
+  // 暂停状态下不出现在稿面
+  assert.equal(buildDraftContext({ draftId: dTool.id, insights: createdManual, draftTopic: dTool.reviewTopic }), null)
+
+  // 2) 作者确认启用后：仅匹配 reviewTopic === '工具实测' 的未发表稿；不同题材与无题材不推送
+  const enabledView = await insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.toggle', payload: { id: manualPri.id, enabled: true, expectedRevision: manualPri.revision } },
+  })
+  assert.equal(buildDraftContext({ draftId: dTool.id, insights: enabledView, draftTopic: dTool.reviewTopic }).principles.length, 1)
+  assert.equal(buildDraftContext({ draftId: dOpinion.id, insights: enabledView, draftTopic: dOpinion.reviewTopic }), null)
+  assert.equal(buildDraftContext({ draftId: dNoTopic.id, insights: enabledView, draftTopic: dNoTopic.reviewTopic }), null)
+
+  // 3) 按稿隐藏仅写 principleDismissals：隐藏 dTool 不影响 dTool2
+  const dismissedView = await insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.dismiss', payload: { draftId: dTool.id, principleId: manualPri.id, dismissed: true } },
+  })
+  assert.equal(Object.keys(dismissedView.principleDismissals).length, 1)
+  assert.equal(buildDraftContext({ draftId: dTool.id, insights: dismissedView, draftTopic: dTool.reviewTopic }), null)
+  assert.equal(buildDraftContext({ draftId: dTool2.id, insights: dismissedView, draftTopic: dTool2.reviewTopic }).principles.length, 1)
+
+  // 4) 记录最近使用时间 + 修改例外保留历史依据和未知字段
+  await deps.insightsStore.update(s => {
+    s.reviewEvidence = { ev_1: { id: 'ev_1', articleKey: 'k1', part: '开头', quote: '原句', label: '成果前置', side: 'support' } }
+    s.writingPrinciples[manualPri.id].evidenceIds = ['ev_1']
+    s.writingPrinciples[manualPri.id].futureUnknown = 'stay'
+  })
+  const marked = await insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.markUsed', payload: { id: manualPri.id } },
+  })
+  assert.ok(marked.writingPrinciples[manualPri.id].lastUsedAt)
+  const edited = await insRequest(deps, 'insights/growth', {
+    post: {
+      op: 'principle.save',
+      payload: {
+        id: manualPri.id,
+        name: '成果前置',
+        scope: '工具实测',
+        action: '前两段先让读者看见成果',
+        exception: '涉及账号安全或破坏性操作时先讲风险',
+        expectedRevision: marked.writingPrinciples[manualPri.id].revision,
+      },
+    },
+  })
+  assert.deepEqual(edited.writingPrinciples[manualPri.id].evidenceIds, ['ev_1'])
+  assert.equal(edited.writingPrinciples[manualPri.id].futureUnknown, 'stay')
+
+  // 5) 删除关联证据 -> 准则保留但标 needsReview=true，暂停稿面推荐；不传 confirmReview 拒绝恢复（409），确认后恢复
+  const afterDelEv = await insRequest(deps, 'insights/growth', {
+    post: { op: 'evidence.delete', payload: { id: 'ev_1' } },
+  })
+  assert.equal(afterDelEv.writingPrinciples[manualPri.id].needsReview, true)
+  assert.equal(buildDraftContext({ draftId: dTool2.id, insights: afterDelEv, draftTopic: dTool2.reviewTopic }), null)
+  await assert.rejects(insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.toggle', payload: { id: manualPri.id, enabled: true, expectedRevision: afterDelEv.writingPrinciples[manualPri.id].revision } },
+  }), { status: 409 })
+  const restored = await insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.toggle', payload: { id: manualPri.id, enabled: true, confirmReview: true, expectedRevision: afterDelEv.writingPrinciples[manualPri.id].revision } },
+  })
+  assert.equal(restored.writingPrinciples[manualPri.id].needsReview, false)
+  assert.equal(buildDraftContext({ draftId: dTool2.id, insights: restored, draftTopic: dTool2.reviewTopic }).principles.length, 1)
+
+  // 6) 删除准则同步清理 principleDismissals
+  const afterDelPri = await insRequest(deps, 'insights/growth', {
+    post: { op: 'principle.delete', payload: { id: manualPri.id } },
+  })
+  assert.equal(Object.keys(afterDelPri.writingPrinciples).length, 0)
+  assert.equal(Object.keys(afterDelPri.principleDismissals).length, 0)
+})
