@@ -13,7 +13,8 @@ export function dshHome() {
 const EMPTY = { v: 1, currentId: null, articles: [] }
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 const LOCK_STALE_MS = 15_000
-const LOCK_TIMEOUT_MS = 10_000
+// 等待必须长于过期判定，否则持锁方崩溃后，等待方在过期检查生效前就先超时 409
+const LOCK_TIMEOUT_MS = 20_000
 const digest = text => createHash('sha1').update(text).digest('base64')
 const exists = file => access(file).then(() => true, () => false)
 
@@ -27,19 +28,30 @@ async function fileSig(file) {
   }
 }
 
-export async function withFileLock(lockFile, fn, { timeoutMs = LOCK_TIMEOUT_MS, staleMs = LOCK_STALE_MS } = {}) {
-  await mkdir(dirname(lockFile), { recursive: true })
+export async function withFileLock(lockFile, fn, { timeoutMs = LOCK_TIMEOUT_MS, staleMs = LOCK_STALE_MS, fs = null } = {}) {
+  const mkdirFn = fs?.mkdir ? fs.mkdir.bind(fs) : mkdir
+  const openFn = fs?.open ? fs.open.bind(fs) : open
+  const statFn = fs?.stat ? fs.stat.bind(fs) : stat
+  const unlinkFn = fs?.unlink ? fs.unlink.bind(fs) : unlink
+  await mkdirFn(dirname(lockFile), { recursive: true })
   const deadline = Date.now() + timeoutMs
   let handle = null
   while (!handle) {
     try {
-      handle = await open(lockFile, 'wx', 0o600)
-      await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }))
+      handle = await openFn(lockFile, 'wx', 0o600)
+      try {
+        await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }))
+      } catch (writeErr) {
+        await handle.close().catch(() => {})
+        await unlinkFn(lockFile).catch(() => {})
+        handle = null
+        throw writeErr
+      }
     } catch (err) {
       if (err.code !== 'EEXIST') throw err
-      const st = await stat(lockFile).catch(() => null)
+      const st = await statFn(lockFile).catch(() => null)
       if (st && Date.now() - st.mtimeMs > staleMs) {
-        await unlink(lockFile).catch(() => {})
+        await unlinkFn(lockFile).catch(() => {})
         continue
       }
       if (Date.now() >= deadline) {
@@ -52,7 +64,7 @@ export async function withFileLock(lockFile, fn, { timeoutMs = LOCK_TIMEOUT_MS, 
     return await fn()
   } finally {
     await handle.close().catch(() => {})
-    await unlink(lockFile).catch(() => {})
+    await unlinkFn(lockFile).catch(() => {})
   }
 }
 

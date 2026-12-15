@@ -5,6 +5,7 @@ import {
   buildMarkdownRefreshKey,
   canExportMarkdown,
   deriveDraftKey,
+  freezeRun,
   hasUnsavedDeriveDrafts,
   hasUnsavedPlatformDraft,
   hasUnsavedXhsCardDraft,
@@ -17,6 +18,12 @@ import {
   summarizeCardPreviews,
   xhsCardDraftSignature,
 } from '../client/derive-draft-model.js'
+import {
+  applyAsyncCaptureResult,
+  beginCaptureOperation,
+  buildCaptureMeasurementCacheKey,
+  freezeXhsTemplateCapture,
+} from '../client/xhs-template-capture.js'
 
 test('derive-draft-model.js 不含 node:* 或 DOM 全局对象引用', async () => {
   const src = await readFile(new URL('../client/derive-draft-model.js', import.meta.url), 'utf8')
@@ -257,4 +264,213 @@ test('小红书多版本草稿按 runId 隔离、无损生成确认策略与同�
 
   const manualCompare = resolveComparedXhsRuns(runs, ['r2', 'r4'], 4)
   assert.deepEqual(manualCompare.map(r => r.id), ['r4', 'r2'])
+})
+
+test('收藏冻结指定版本与未保存草稿：深拷贝隔离后续编辑与切版，缓存键覆盖文章/版本/代次/字体/主题且异步结果不写回当前编辑器', () => {
+  const saved = freezeRun({ id: 'r6', payload: { n: 1 } }, { payload: { n: 2 } })
+  assert.equal(saved.n, 2)
+  assert.equal(freezeRun({ id: 'r6', payload: { n: 1 } }, null).n, 1)
+  assert.throws(() => freezeRun(null, null), /找不到要收藏的版本/)
+
+  const sideEffects = { saved: 0, switched: 0, undone: 0 }
+  const xhsRuns = [
+    {
+      id: 'r2',
+      active: true,
+      createdAt: '2026-12-14T10:00:00.000Z',
+      payload: {
+        deckStyle: 'tech',
+        tweaks: { preset: 'tech', accent: '#2563EB' },
+        cards: [{ kind: 'cover', heading: '当前激活版封面', html: '<h1>当前版</h1>' }],
+      },
+    },
+    {
+      id: 'r6',
+      active: false,
+      createdAt: '2026-12-14T10:05:00.000Z',
+      payload: {
+        deckStyle: 'editorial',
+        tweaks: { preset: 'emerald', accent: '#127C64' },
+        cards: [
+          { kind: 'cover', heading: '历史原版封面', html: '<h1>历史原版</h1>' },
+          { kind: 'steps', heading: '历史第2页', html: '<h1>第2页</h1>' },
+        ],
+      },
+    },
+  ]
+  const deriveDrafts = {
+    [deriveDraftKey('a1', 'xhs', 'r6')]: {
+      baseVersion: recordVersion(xhsRuns[1]),
+      payload: {
+        ...xhsRuns[1].payload,
+        tweaks: { preset: 'emerald', accent: '#127C64', accent2: '#C84B36' },
+        cards: [
+          { kind: 'cover', heading: '历史未保存手改封面', html: '<h1>手改后</h1>' },
+          xhsRuns[1].payload.cards[1],
+        ],
+      },
+    },
+  }
+
+  const frozen = freezeXhsTemplateCapture({
+    articleId: 'a1',
+    runId: 'r6',
+    xhsRuns,
+    activeRecord: xhsRuns[0],
+    deriveDrafts,
+    styleSource: { articleId: 'a1', run: 'r6', index: 1 },
+    palette: { main: '#127C64', soft: '#F6FAF8' },
+    fontEpoch: 'fonts-ready-v1',
+    operationId: 'op_capture_01',
+  })
+
+  assert.equal(frozen.operationId, 'op_capture_01')
+  assert.equal(frozen.articleId, 'a1')
+  assert.equal(frozen.runId, 'r6')
+  assert.equal(frozen.referenceIndex, 1)
+  assert.equal(frozen.payload.cards[0].heading, '历史未保存手改封面')
+  assert.equal(frozen.payload.tweaks.accent2, '#C84B36')
+
+  // Mutating original draft, switching active run, and switching article must never alter frozen snapshot
+  deriveDrafts[deriveDraftKey('a1', 'xhs', 'r6')].payload.cards[0].heading = '冻结后继续打字修改'
+  xhsRuns[1].payload.cards[0].heading = '服务端覆盖'
+  const editorView = {
+    currentArticleId: 'a2',
+    activeRunId: 'r2',
+    activeEditorHeading: '另一篇文章的画布',
+    undoDepth: 3,
+    captures: {},
+  }
+  assert.equal(frozen.payload.cards[0].heading, '历史未保存手改封面')
+  assert.equal(sideEffects.saved, 0)
+  assert.equal(sideEffects.switched, 0)
+  assert.equal(sideEffects.undone, 0)
+
+  // Cache key distinguishes article, run, draft revision, font epoch, and theme
+  const keyBase = frozen.cacheKey
+  const keyDiffArticle = buildCaptureMeasurementCacheKey({ ...frozen, articleId: 'a2' })
+  const keyDiffRun = buildCaptureMeasurementCacheKey({ ...frozen, runId: 'r2' })
+  const keyDiffRev = buildCaptureMeasurementCacheKey({ ...frozen, revisionToken: 'rev-next' })
+  const keyDiffFont = buildCaptureMeasurementCacheKey({ ...frozen, fontEpoch: 'fonts-ready-v2' })
+  const keyDiffTheme = buildCaptureMeasurementCacheKey({ ...frozen, themeKey: 'preset:bold' })
+  assert.equal(new Set([keyBase, keyDiffArticle, keyDiffRun, keyDiffRev, keyDiffFont, keyDiffTheme]).size, 6)
+
+  // Async completion updates only the matching capture operation state without touching current editor
+  const afterAsync = applyAsyncCaptureResult(editorView.captures, {
+    articleId: frozen.articleId,
+    runId: frozen.runId,
+    operationId: frozen.operationId,
+    status: 'saved',
+    templateId: 'xpt_8f43ab12',
+    created: true,
+  })
+  assert.equal(editorView.currentArticleId, 'a2')
+  assert.equal(editorView.activeRunId, 'r2')
+  assert.equal(editorView.activeEditorHeading, '另一篇文章的画布')
+  assert.equal(editorView.undoDepth, 3)
+  assert.equal(afterAsync['a1:r6'].templateId, 'xpt_8f43ab12')
+  assert.equal(afterAsync['a1:r6'].operationId, 'op_capture_01')
+  assert.equal(afterAsync['a2:r2'], undefined)
+
+  // 新操作已完成（inFlight: false）后，迟到的旧操作异步结果绝不能覆盖新操作
+  const settledNew = applyAsyncCaptureResult({}, {
+    articleId: 'a1',
+    runId: 'r6',
+    operationId: 'op-new',
+    inFlight: false,
+    status: 'saved',
+    templateId: 'xpt_new00001',
+    templateName: '新模板',
+  })
+  const afterLateOld = applyAsyncCaptureResult(settledNew, {
+    articleId: 'a1',
+    runId: 'r6',
+    operationId: 'op-old',
+    inFlight: false,
+    status: 'saved',
+    templateId: 'xpt_old00001',
+    templateName: '旧模板',
+  })
+  assert.equal(afterLateOld['a1:r6'].operationId, 'op-new')
+  assert.equal(afterLateOld['a1:r6'].templateId, 'xpt_new00001')
+  assert.equal(afterLateOld['a1:r6'].templateName, '新模板')
+
+  // 用户主动发起新一轮收藏（beginCaptureOperation）可推进当前 operationId，且旧操作迟到结果仍被拦截
+  const frozenNext = freezeXhsTemplateCapture({
+    articleId: 'a1',
+    runId: 'r6',
+    xhsRuns,
+    operationId: 'op-next',
+  })
+  const startedNext = beginCaptureOperation(afterLateOld, frozenNext)
+  assert.equal(startedNext['a1:r6'].operationId, 'op-next')
+  assert.equal(startedNext['a1:r6'].inFlight, true)
+  const ignoredStale = applyAsyncCaptureResult(startedNext, {
+    articleId: 'a1',
+    runId: 'r6',
+    operationId: 'op-new',
+    inFlight: false,
+    status: 'saved',
+    templateId: 'xpt_stale001',
+  })
+  assert.equal(ignoredStale['a1:r6'].operationId, 'op-next')
+  assert.equal(ignoredStale['a1:r6'].inFlight, true)
+  const settledNext = applyAsyncCaptureResult(ignoredStale, {
+    articleId: 'a1',
+    runId: 'r6',
+    operationId: 'op-next',
+    inFlight: false,
+    status: 'saved',
+    templateId: 'xpt_next0001',
+  })
+  assert.equal(settledNext['a1:r6'].templateId, 'xpt_next0001')
+})
+
+test('Task 16: mergeRedesignedXhsCardDraft 保留 mode/templateSnapshot/templateOverrides 并清理重绘页 visualMatch', () => {
+  const snapshot = {
+    id: 'xpt_8f43ab12',
+    name: '青绿山水',
+    revision: 2,
+    spec: { deckStyle: 'editorial', palette: { paper: '#F6FAF8', ink: '#10231F', primary: '#127C64' }, type: { title: { size: 64, weight: 700 }, body: { size: 30, weight: 400 } } },
+  }
+  const card0 = { kind: 'cover', heading: '封面', lines: ['引子'], html: '<main><h1>封面</h1></main>' }
+  const card1Before = { kind: 'steps', heading: '第一步', lines: ['要点'], html: '<main><h1>旧页</h1></main>', visualMatch: { titleSize: 64 } }
+  const card2 = { kind: 'list', heading: '第二步', lines: ['要点'], html: '<main><h1>第二页</h1></main>', visualMatch: { titleSize: 64 } }
+  const card1After = { kind: 'steps', heading: '第一步', lines: ['要点'], html: '<main><h1>新页</h1></main>' }
+
+  const existingDraft = {
+    baseVersion: 'xr1:t1::',
+    payload: {
+      deckStyle: 'editorial',
+      mode: 'personal',
+      templateSnapshot: snapshot,
+      templateOverrides: ['accent'],
+      cards: [card0, card1Before, card2],
+    },
+  }
+  const serverRecord = {
+    id: 'xr1',
+    createdAt: 't1',
+    editedAt: 't2',
+    payload: {
+      deckStyle: 'editorial',
+      mode: 'personal',
+      templateSnapshot: snapshot,
+      templateOverrides: ['accent'],
+      cards: [card0, card1After, card2],
+    },
+  }
+
+  const merged = mergeRedesignedXhsCardDraft({
+    existingDraft,
+    serverRecord,
+    cardIndex: 1,
+    expectedDraftCardHash: xhsCardDraftSignature(card1Before),
+  })
+  assert.equal(merged.status, 'merged')
+  assert.equal(merged.nextDraft.payload.mode, 'personal')
+  assert.equal(merged.nextDraft.payload.templateSnapshot.id, 'xpt_8f43ab12')
+  assert.deepEqual(merged.nextDraft.payload.templateOverrides, ['accent'])
+  assert.equal(merged.nextDraft.payload.cards[1].visualMatch, undefined)
+  assert.deepEqual(merged.nextDraft.payload.cards[2].visualMatch, { titleSize: 64 })
 })

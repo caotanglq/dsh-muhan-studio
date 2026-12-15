@@ -16,6 +16,21 @@ import { generateInlineImage, inlineDiagramAssetEntries, readInlineAsset, readIn
 import { clearXhsNewspicCardReceipts, deleteDerivative, deleteXhsRun, derivativesView, extractArticleImages, generateDerivative, recordXhsNewspicPush, redesignXhsCard, selectXhsRun, updateDerivative, xhsRunsView } from './derive.js'
 import { toPortableMarkdown } from './derive-markdown.js'
 import { DERIVE_LIMITS, DERIVE_PLATFORMS, validateXhsPrompt, xhsNewspicContent } from './derive-shared.js'
+import { resolveMode } from './xhs-style-kits.js'
+import { bytes as templateJsonBytes, isPersonalXhsTemplateId } from './xhs-template-shared.js'
+import {
+  createPersonalTemplate,
+  deletePersonalTemplate,
+  getPersonalTemplate,
+  listPersonalTemplates,
+  PREVIEW_SVG_CSP,
+  readPersonalTemplatePreview,
+  renamePersonalTemplate,
+  resolveTemplateForGeneration,
+  toTemplateSummary,
+  touchPersonalTemplateLastUsed,
+} from './xhs-personal-templates.js'
+import { compilePersonalTemplateSnapshot } from './xhs-template-compile.js'
 import { coverRuns, duplicateArticle } from './duplicate-article.js'
 import { analyzeInlineDiagrams, DIAGRAM_KINDS, inlineAnchorOccupied, insertDiagramBlock, sourceHash } from './inline-diagrams.js'
 import { loadInlineStyle, readInlineStyleCatalog } from './inline-skill.js'
@@ -133,6 +148,22 @@ function json(res, status, body) {
   res.setHeader('content-type', 'application/json; charset=utf-8')
   res.setHeader('cache-control', 'no-store')
   res.end(JSON.stringify(body))
+}
+
+// 模板改名/删除的 409 需带回 currentRevision 与最新摘要，供前端刷新；全局错误处理只转发 error/code
+async function withTemplateConflictBody(res, fn) {
+  try {
+    return await fn()
+  } catch (err) {
+    if (err?.status !== 409 || err.currentRevision == null) throw err
+    json(res, 409, {
+      error: err.message,
+      ...(err.code ? { code: err.code } : {}),
+      currentRevision: err.currentRevision,
+      ...(err.template ? { template: err.template } : {}),
+    })
+    return null
+  }
 }
 
 async function readBuffer(req, limit) {
@@ -2281,6 +2312,37 @@ export async function route(deps, req, res) {
       const job = running ?? (reg.latestId ? reg.jobs.get(reg.latestId) : null)
       return json(res, 200, publicTestJob(job))
     }
+    if (path === 'xhs-templates') {
+      const { templates, warnings } = await listPersonalTemplates(store.root)
+      return json(res, 200, {
+        templates: templates.map(r => toTemplateSummary(r)),
+        warnings,
+      })
+    }
+    if (path === 'xhs-templates/item') {
+      const id = url.searchParams.get('id') ?? ''
+      if (!isPersonalXhsTemplateId(id)) return json(res, 400, { error: '无效的个人模板 ID。' })
+      const record = await getPersonalTemplate(store.root, id)
+      if (!record) return json(res, 404, { error: '个人模板不存在。', code: 'template_not_found' })
+      return json(res, 200, {
+        template: {
+          ...toTemplateSummary(record),
+          spec: record.spec,
+        },
+      })
+    }
+    if (path === 'xhs-templates/preview') {
+      const id = url.searchParams.get('id') ?? ''
+      const role = url.searchParams.get('role') ?? ''
+      const preview = await readPersonalTemplatePreview(store.root, id, role)
+      if (!preview) return json(res, 404, { error: '个人模板样张不存在。' })
+      res.statusCode = 200
+      res.setHeader('content-type', preview.contentType || 'image/svg+xml; charset=utf-8')
+      res.setHeader('cache-control', 'private, no-store')
+      res.setHeader('x-content-type-options', 'nosniff')
+      res.setHeader('content-security-policy', PREVIEW_SVG_CSP)
+      return res.end(Buffer.from(preview.svg, 'utf8'))
+    }
     const article = mustFind(await store.read(), url.searchParams.get('id'))
     if (path === 'inline-diagrams/image') {
       if (article.archivedAt) return json(res, 409, { error: '归档稿件不能读取插图。' })
@@ -3726,6 +3788,56 @@ export async function route(deps, req, res) {
         warnings: catalog.warnings,
       })
     }
+    case 'xhs-templates': {
+      if (templateJsonBytes(body) > 512 * 1024) {
+        return json(res, 413, { error: '模板收藏请求体积超出预算上限。' })
+      }
+      const articleId = typeof body?.source?.articleId === 'string' ? body.source.articleId.trim() : ''
+      const runId = typeof body?.source?.runId === 'string' ? body.source.runId.trim() : ''
+      if (!articleId || !runId) {
+        return json(res, 400, { error: '缺少来源文章或版本标识。' })
+      }
+      const state = await store.read()
+      const article = state.articles.find(a => a.id === articleId)
+      if (!article) {
+        return json(res, 404, { error: '未找到来源文章，无法收藏为个人模板。', code: 'source_not_found' })
+      }
+      const run = (Array.isArray(article.xhsRuns) ? article.xhsRuns.find(r => r && r.id === runId) : null)
+        || (article.derivatives?.xhs && (article.derivatives.xhs.id === runId || runId === 'current') ? article.derivatives.xhs : null)
+      if (!run) {
+        return json(res, 404, { error: '未找到来源小红书版本，请刷新后重试。', code: 'source_not_found' })
+      }
+      // 'current' 随时间指向不同版本，落盘前换成真实 run.id，保证来源去重与冲突判断不串版
+      if (runId === 'current' && typeof run.id === 'string' && run.id) {
+        body.source = { ...body.source, runId: run.id }
+      }
+      const sourceMode = resolveMode(run.payload || {})
+      if (sourceMode !== 'auto' && sourceMode !== 'personal') {
+        return json(res, 400, { error: '首版仅支持收藏自由发挥或个人模板生成的作品。', code: 'unsupported_source_mode' })
+      }
+      const created = await createPersonalTemplate(store.root, body)
+      return json(res, created.status, {
+        ...created,
+        ...(created.template ? { template: toTemplateSummary(created.template) } : {}),
+      })
+    }
+    case 'xhs-templates/rename': {
+      const updated = await withTemplateConflictBody(res, () => renamePersonalTemplate(store.root, {
+        id: body?.id,
+        name: body?.name,
+        expectedRevision: body?.expectedRevision,
+      }))
+      if (!updated) return
+      return json(res, 200, { template: toTemplateSummary(updated) })
+    }
+    case 'xhs-templates/delete': {
+      const deleted = await withTemplateConflictBody(res, () => deletePersonalTemplate(store.root, {
+        id: body?.id,
+        expectedRevision: Number.isInteger(body?.expectedRevision) ? body.expectedRevision : null,
+      }))
+      if (!deleted) return
+      return json(res, 200, deleted)
+    }
     case 'images/retry': {
       const article = mustFind(await store.read(), body.id)
       const urls = feishuImageUrls(article.blocks)
@@ -4556,6 +4668,8 @@ export async function route(deps, req, res) {
         return json(res, 409, { error: '这份派生稿你手动改过，重新生成会覆盖。', code: 'edited' })
       }
       let designPrompt = ''
+      let requestedMode = null
+      let frozenTemplateSnapshot = null
       if (body.platform === 'xhs') {
         try {
           designPrompt = validateXhsPrompt(typeof body.designPrompt === 'string' ? body.designPrompt : '', {
@@ -4566,10 +4680,38 @@ export async function route(deps, req, res) {
         } catch (err) {
           return json(res, err.status || 400, { error: err.message, ...(err.code ? { code: err.code } : {}) })
         }
+        const rawMode = typeof body.mode === 'string' ? body.mode.trim() : ''
+        const templateId = typeof body.templateId === 'string' ? body.templateId.trim() : ''
+        if (rawMode === 'personal' || templateId) {
+          if (!templateId) {
+            return json(res, 400, { error: '个人模板模式需要提供有效的 templateId。', code: 'invalid_template_id' })
+          }
+          requestedMode = 'personal'
+          try {
+            const resolvedTemplate = await resolveTemplateForGeneration(store.root, {
+              templateId,
+              templateRevision: body.templateRevision ?? null,
+            })
+            frozenTemplateSnapshot = compilePersonalTemplateSnapshot(resolvedTemplate)
+          } catch (err) {
+            return json(res, err.status || 400, {
+              error: err.message,
+              ...(err.code ? { code: err.code } : {}),
+              ...(err.currentRevision != null ? { currentRevision: err.currentRevision } : {}),
+              ...(err.template ? { template: err.template } : {}),
+            })
+          }
+        } else if (rawMode === 'auto' || rawMode === 'kit') {
+          requestedMode = rawMode
+        }
       }
       const jobs = deriveJobSet(store)
       const lockKey = `${article.id}:${body.platform}`
       if (jobs.has(lockKey)) return json(res, 409, { error: '这个平台的派生正在生成，请稍候。' })
+      // 确认真正开跑后才记最近使用，避免被拒的重复请求也刷新 lastUsedAt
+      if (frozenTemplateSnapshot?.id) {
+        await touchPersonalTemplateLastUsed(store.root, frozenTemplateSnapshot.id).catch(() => {})
+      }
       const deriveScope = body.platform === 'xhs' ? 'xhs' : `derive_${body.platform}`
       const deriveLabel = body.platform === 'xhs' ? '小红书图文生成' : '一稿多发生成'
       const leaseHandle = store?.root
@@ -4610,6 +4752,8 @@ export async function route(deps, req, res) {
               id: article.id,
               platform: 'xhs',
               variant: body.variant,
+              mode: requestedMode,
+              templateSnapshot: frozenTemplateSnapshot,
               designPrompt,
               referenceImages: Array.isArray(body.referenceImages) ? body.referenceImages : [],
               confirmOverwrite: body.confirmOverwrite === true,
@@ -4644,6 +4788,8 @@ export async function route(deps, req, res) {
           id: article.id,
           platform: body.platform,
           variant: body.variant,
+          mode: requestedMode,
+          templateSnapshot: frozenTemplateSnapshot,
           designPrompt,
           referenceImages: Array.isArray(body.referenceImages) ? body.referenceImages : [],
           confirmOverwrite: body.confirmOverwrite === true,

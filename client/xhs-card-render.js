@@ -1,6 +1,7 @@
 import { balanceXhsArtboard } from './xhs-card-balance.js'
 import { renderCardAmbientDecor } from './xhs-card-decor.js'
 import { openCardAnimation, renderCardGif, setCardAnimationFrame } from './xhs-card-gif.js'
+import { readXhsProofPage } from './xhs-free-layout.js'
 import { apiUrl } from './runtime.js'
 // 在 1080×1440 逻辑画布上排版，以 2 倍像素密度导出 PNG。
 // 优先使用 SVG <foreignObject> 将 HTML/CSS 画布直接光栅化，
@@ -9,6 +10,7 @@ import { apiUrl } from './runtime.js'
 import { CARD_SIZE, FONT_STACK, layoutCard } from './xhs-card-layout.js'
 import {
   buildCardStyleText,
+  buildXhsRenderOptions,
   ensureCardHtml,
   synthesizeCardHtml,
   resolveArtboardClassName,
@@ -108,40 +110,192 @@ async function inlineImageUrl(url) {
   }
 }
 
-async function prepareHtmlArtboard(card, opts, animations) {
-  if (typeof document === 'undefined' || (!animations && typeof XMLSerializer === 'undefined')) {
-    return null
-  }
+function createAbortError() {
+  if (typeof DOMException === 'function') return new DOMException('Aborted', 'AbortError')
+  return Object.assign(new Error('Aborted'), { name: 'AbortError' })
+}
+
+function createShadowArtboardElements(card, opts = {}) {
+  const resolved = buildXhsRenderOptions(opts, opts)
   const themeVars = resolveXhsThemeVars({
-    deckStyle: opts.deckStyle,
-    palette: opts.palette,
-    tweaks: opts.tweaks,
+    deckStyle: resolved.deckStyle,
+    palette: resolved.palette,
+    tweaks: resolved.tweaks,
+    templateSnapshot: resolved.templateSnapshot,
   })
-  const html = ensureCardHtml(card, opts)
+  const html = ensureCardHtml(card, resolved)
   const host = document.createElement('div')
   host.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml')
-  host.style.cssText = `width:${CARD_SIZE.width}px;height:${CARD_SIZE.height}px;overflow:hidden;margin:0;padding:0;`
+  host.style.cssText = `width:${CARD_SIZE.width}px;height:${CARD_SIZE.height}px;overflow:hidden;margin:0;padding:0;visibility:visible;`
 
   const styleEl = document.createElement('style')
   styleEl.textContent = buildCardStyleText({
-    customCss: opts.customCss || '',
+    customCss: resolved.customCss || '',
     pageCss: card?.pageCss || '',
   })
   host.appendChild(styleEl)
 
   const artboard = document.createElement('div')
-  artboard.className = resolveArtboardClassName(card, opts)
+  artboard.className = resolveArtboardClassName(card, resolved)
   artboard.style.cssText = themeVarsToCssText(themeVars)
   const decorSvg = renderCardAmbientDecor({
-    preset: opts.tweaks?.decor ?? 'auto',
-    scope: opts.tweaks?.decorScope ?? 'smart',
+    preset: resolved.tweaks?.decor ?? 'auto',
+    scope: resolved.tweaks?.decorScope ?? 'smart',
     cardKind: card?.kind || 'list',
-    deckStyle: opts.deckStyle,
-    designPrompt: opts.designPrompt || '',
-    artDirection: opts.artDirection || null,
+    deckStyle: resolved.deckStyle,
+    designPrompt: resolved.mode === 'personal' || resolved.templateSnapshot ? '' : (resolved.designPrompt || ''),
+    artDirection: resolved.artDirection || null,
   })
   artboard.innerHTML = decorSvg ? `${decorSvg}${html}` : html
   host.appendChild(artboard)
+  return { host, styleEl, artboard, decorSvg, html }
+}
+
+function mountOffscreenMeasurementHost(host) {
+  const measurementHost = document.createElement('div')
+  measurementHost.dataset.xhsMeasureHost = '1'
+  measurementHost.inert = true
+  measurementHost.setAttribute('inert', '')
+  measurementHost.setAttribute('aria-hidden', 'true')
+  // Hide the measurement host offscreen without passing inherited visibility:hidden or pointer-events:none to card text.
+  measurementHost.style.cssText = `position:fixed;left:-20000px;top:0;width:${CARD_SIZE.width}px;height:${CARD_SIZE.height}px;opacity:0;overflow:hidden;z-index:-1`
+  const shadow = measurementHost.attachShadow({ mode: 'open' })
+  shadow.appendChild(host)
+  document.body.appendChild(measurementHost)
+  return {
+    measurementHost,
+    shadow,
+    dispose() {
+      measurementHost.remove()
+    },
+  }
+}
+
+async function waitForArtboardReady(artboard, { signal = null, timeoutMs = 2500 } = {}) {
+  if (signal?.aborted) throw createAbortError()
+  const waitWithSignal = (promise, ms) => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError())
+      return
+    }
+    let settled = false
+    let timer = null
+    const cleanup = () => {
+      if (timer) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(createAbortError())
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (ms > 0 && Number.isFinite(ms)) {
+      timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve('timeout')
+      }, ms)
+    }
+    Promise.resolve(promise).then(
+      val => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(val)
+      },
+      () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(null)
+      },
+    )
+  })
+
+  if (document.fonts?.ready) {
+    await waitWithSignal(document.fonts.ready, timeoutMs)
+  }
+  const imgs = [...artboard.querySelectorAll('img')]
+  if (!imgs.length) return
+
+  await Promise.allSettled(imgs.map(img => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError())
+      return
+    }
+    if (img.complete) {
+      waitWithSignal(img.decode?.().catch(() => {}), timeoutMs).then(resolve, reject)
+      return
+    }
+    let settled = false
+    let timer = null
+    const cleanup = () => {
+      if (timer) clearTimeout(timer)
+      img.removeEventListener('load', onDone)
+      img.removeEventListener('error', onDone)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    function onAbort() {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(createAbortError())
+    }
+    function onDone() {
+      if (settled) return
+      settled = true
+      cleanup()
+      waitWithSignal(img.decode?.().catch(() => {}), timeoutMs).then(resolve, reject)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    img.addEventListener('load', onDone, { once: true })
+    img.addEventListener('error', onDone, { once: true })
+    timer = setTimeout(onDone, timeoutMs)
+  })))
+  if (signal?.aborted) throw createAbortError()
+}
+
+export async function measureOffscreenXhsCard(card, opts = {}) {
+  if (typeof document === 'undefined') return null
+  if (opts.signal?.aborted) throw createAbortError()
+  const { host, artboard } = createShadowArtboardElements(card, opts)
+  for (const imgEl of artboard.querySelectorAll('img')) {
+    const rawSrc = imgEl.getAttribute('src') || ''
+    if (rawSrc) imgEl.setAttribute('src', apiUrl(rawSrc))
+  }
+  const mounted = mountOffscreenMeasurementHost(host)
+  try {
+    await waitForArtboardReady(artboard, {
+      signal: opts.signal ?? null,
+      timeoutMs: opts.imageTimeoutMs ?? 2500,
+    })
+    const balanceSheet = document.createElement('style')
+    host.appendChild(balanceSheet)
+    // Sample the pre-fallback balance report once (balanceXhsArtboard already includes tryVisualMatch).
+    const report = balanceXhsArtboard(artboard, balanceSheet, card?.visualMatch)
+    artboard.dataset.layoutChanges = report?.metrics?.layoutChanges || ''
+    artboard.dataset.balanceOk = report?.ok ? '1' : '0'
+    artboard.dataset.balanceViolations = (report?.violations || []).join(',')
+    artboard.dataset.fallbackApplied = report?.shouldFallback ? '1' : '0'
+    const page = readXhsProofPage(artboard, opts.onInspect ?? null)
+    return {
+      page,
+      report,
+      fallback: Boolean(report?.shouldFallback),
+    }
+  } finally {
+    mounted.dispose()
+  }
+}
+
+async function prepareHtmlArtboard(card, opts, animations) {
+  if (typeof document === 'undefined' || (!animations && typeof XMLSerializer === 'undefined')) {
+    return null
+  }
+  const { host, styleEl, artboard, decorSvg, html } = createShadowArtboardElements(card, opts)
 
   // 将所有 <img> 的外部 URL 内联为 DataURL，并重新绑定 GIF 动图帧节点
   const hydrateArtboardImages = async () => {
@@ -180,27 +334,20 @@ async function prepareHtmlArtboard(card, opts, animations) {
 
   await hydrateArtboardImages()
 
-  const measurementHost = document.createElement('div')
-  // Hide the measurement host offscreen without passing inherited visibility:hidden or pointer-events:none to card text.
-  measurementHost.style.cssText = 'position:fixed;left:-20000px;top:0;opacity:0'
-  const shadow = measurementHost.attachShadow({ mode: 'open' })
-  shadow.appendChild(host)
-  document.body.appendChild(measurementHost)
+  const mounted = mountOffscreenMeasurementHost(host)
   try {
-    if (document.fonts?.ready) {
-      try { await document.fonts.ready } catch {}
-    }
-    await Promise.all([...artboard.querySelectorAll('img')].map(img => img.decode().catch(() => {})))
+    await waitForArtboardReady(artboard)
     const balanceSheet = document.createElement('style')
     host.appendChild(balanceSheet)
     let finalReport = balanceXhsArtboard(artboard, balanceSheet, card?.visualMatch)
     if (finalReport?.shouldFallback && card?.html) {
       const fallbackHtml = synthesizeCardHtml(card, opts)
       if (fallbackHtml && fallbackHtml !== html) {
+        artboard.dataset.fallbackApplied = '1'
         styleEl.textContent = buildCardStyleText({ customCss: opts.customCss || '', pageCss: '' })
         artboard.innerHTML = decorSvg ? `${decorSvg}${fallbackHtml}` : fallbackHtml
         await hydrateArtboardImages()
-        await Promise.all([...artboard.querySelectorAll('img')].map(img => img.decode().catch(() => {})))
+        await waitForArtboardReady(artboard)
         finalReport = balanceXhsArtboard(artboard, balanceSheet)
       }
     }
@@ -211,7 +358,7 @@ async function prepareHtmlArtboard(card, opts, animations) {
     }
     freezeOrthogonalWritingModes(artboard)
   } finally {
-    measurementHost.remove()
+    mounted.dispose()
   }
 
   return host

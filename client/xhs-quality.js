@@ -1,5 +1,13 @@
 // Measure rendered glyphs in 1080 × 1440 coordinates. No model calls or DOM writes.
-import { computeDomTopologySignature, missingXhsSvgCopy, numberTokens, stripHtmlToText, xhsFactText } from '../src/derive-shared.js'
+import {
+  computeDomTopologySignature,
+  exemptTemplateRepeat,
+  isIntentionalTemplateRepeat,
+  missingXhsSvgCopy,
+  numberTokens,
+  stripHtmlToText,
+  xhsFactText,
+} from '../src/derive-shared.js'
 
 import { compareDeckStyles } from './xhs-deck-style.js'
 
@@ -12,7 +20,7 @@ function dominant(values) {
   return [...counts].find(([, n]) => n >= 3 && n >= values.length * .75)?.[0]
 }
 
-export function auditXhsDeck(cards, pages, reference = null) {
+export function auditXhsDeck(cards, pages, reference = null, templateSnapshot = null) {
   const results = []
   const interiors = []
   const rows = []
@@ -66,7 +74,7 @@ export function auditXhsDeck(cards, pages, reference = null) {
       }
       if (html && !artPage && kind !== 'end' && body.length && !page.fallback) {
         const lead = body.reduce((a, b) => a.size >= b.size ? a : b)
-        interiors.push({ issues, font: lead.font, color: lead.color, art: page.artwork,
+        interiors.push({ card, issues, font: lead.font, color: lead.color, art: page.artwork,
           layout: computeDomTopologySignature(html) })
       }
     }
@@ -89,10 +97,96 @@ export function auditXhsDeck(cards, pages, reference = null) {
       if (!rows.length && font && color && p.font !== font && p.color !== color) p.issues.push({ label:'字体与配色有变化', advice:'对照相邻内页，核对标题字体和配色。' })
       if (!rows.length && art && !p.art) p.issues.push({ label:'插画较少', advice:'核对是否需要延续其他内页的主视觉。' })
     }
-    if (layout) interiors.find(p => p.layout === layout).issues.push({ label:'多页结构相似', advice:'如果内容适合，可将本页改用对比、流程或图解。' })
+    if (layout) {
+      const matching = interiors.filter(p => p.layout === layout)
+      const isPersonal = Boolean(templateSnapshot)
+      const intentional = isPersonal && matching.length > 0 && matching.every((p, idx) => (
+        isIntentionalTemplateRepeat({
+          card: p.card,
+          prevCard: matching[idx === 0 ? Math.min(1, matching.length - 1) : idx - 1].card,
+          templateSnapshot,
+          sig: p.layout,
+        })
+      ))
+      if (!exemptTemplateRepeat({ personal: isPersonal, intentional })) {
+        interiors.find(p => p.layout === layout).issues.push({ label:'多页结构相似', advice:'如果内容适合，可将本页改用对比、流程或图解。' })
+      }
+    }
   }
   const improved = pages.flatMap((page, index) => page?.changes ? [{ index, changes: page.changes }] : [])
   return { pending, improved, deck, pages: results.filter(p => p.issues.length) }
+}
+
+export function cardTemplateRole(kind) {
+  if (kind === 'cover' || kind === 'quote' || kind === 'end') return kind
+  return 'interior'
+}
+
+export function classifyTemplateDeckPages(cards = [], pages = [], reference = null) {
+  const list = Array.isArray(cards) ? cards : []
+  const measured = Array.isArray(pages) ? pages : []
+  const audit = auditXhsDeck(list, measured, reference)
+  const issuesByIndex = new Map(audit.pages.map(item => [item.index, item.issues]))
+  const byRole = {
+    cover: { total: 0, eligible: 0, excluded: 0 },
+    interior: { total: 0, eligible: 0, excluded: 0 },
+    quote: { total: 0, eligible: 0, excluded: 0 },
+    end: { total: 0, eligible: 0, excluded: 0 },
+  }
+  const entries = []
+  const excludedPages = []
+
+  list.forEach((card, index) => {
+    const role = cardTemplateRole(card?.kind)
+    byRole[role].total += 1
+    const page = measured[index] ?? null
+    const issues = issuesByIndex.get(index) ?? []
+    const reasons = []
+    const addReason = label => {
+      if (label && !reasons.includes(label)) reasons.push(label)
+    }
+
+    if (!card?.html) addReason('精绘未完成')
+    if (!page || page.pending) addReason('测量未完成')
+    if (card?.html && (page?.fallback || missingXhsSvgCopy(card.html))) {
+      addReason('已使用备用排版')
+    }
+    for (const issue of issues) {
+      if (issue.critical) addReason(issue.label)
+    }
+    if (page && !page.pending) {
+      const hasVisibleText = Array.isArray(page.text) && page.text.some(t => String(t?.copy ?? '').trim().length > 0)
+      if (!hasVisibleText) addReason('未检测到可见文字')
+      if (page.broken) addReason('图片加载失败')
+      if (page.clipped || page.violations?.includes('canvas_overflow')) addReason('可能有裁切')
+      if (page.overlap || page.violations?.includes('footer_overlap')) addReason('文字可能重叠')
+      if (role === 'interior' && (!page.visual || (!page.visual.titleFont && !page.visual.bodyFont))) {
+        addReason('缺少可测量字样')
+      }
+    }
+
+    if (reasons.length === 0) {
+      byRole[role].eligible += 1
+      entries.push({ index, page: index + 1, role, eligible: true, reasons: [], card, measurement: page, issues })
+    } else {
+      byRole[role].excluded += 1
+      const excluded = { index, page: index + 1, role, reasons }
+      excludedPages.push(excluded)
+      entries.push({ index, page: index + 1, role, eligible: false, reasons, card, measurement: page, issues })
+    }
+  })
+
+  const canCollect = byRole.interior.eligible >= 1
+  return {
+    canCollect,
+    blockingReason: canCollect ? null : '请先完成一张可用内页',
+    totalPages: list.length,
+    eligiblePages: entries.filter(item => item.eligible).length,
+    byRole,
+    entries,
+    excludedPages,
+    audit,
+  }
 }
 
 export function qualityPrompt(issues) {

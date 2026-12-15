@@ -453,6 +453,7 @@ function paperChannels(el, underneath) {
 
 function pagePalette(root, board, page) {
   let paper = paperChannels(root,[255,255,255])
+  let paperApproximate = Boolean(getComputedStyle(root).backgroundImage?.includes('gradient('))
   let surface = root
   while (surface) {
     surface = [...surface.children].find(el => {
@@ -460,7 +461,10 @@ function pagePalette(root, board, page) {
       const r = el.getBoundingClientRect()
       return r.height >= board.height*.9 && r.width >= board.width*.85 && getComputedStyle(el).visibility === 'visible'
     })
-    if (surface) paper = paperChannels(surface,paper)
+    if (surface) {
+      if (getComputedStyle(surface).backgroundImage?.includes('gradient(')) paperApproximate = true
+      paper = paperChannels(surface,paper)
+    }
   }
   const scores = new Map()
   const count = (value,weight) => {
@@ -478,7 +482,11 @@ function pagePalette(root, board, page) {
       count(cs.stroke,.25)
     }
   }
-  return { paper, accent:[...scores].sort((a,b) => b[1]-a[1])[0]?.[0] }
+  return { paper, paperApproximate, accent:[...scores].sort((a,b) => b[1]-a[1])[0]?.[0] }
+}
+
+function visual_hasHeaderFolio(header, footer) {
+  return [header, footer].some(el => el && /(?:^|\D)\d{1,2}\s*[/／]\s*\d{1,2}(?:\D|$)/.test(el.textContent))
 }
 
 function pageFurniture(root, page, board, scale) {
@@ -492,11 +500,21 @@ function pageFurniture(root, page, board, scale) {
   const footer = find('footer,.cd-footer,[class$="-foot"],[class$="-footer"]')
   const folio = find('[class*="folio"],[class*="page-no"],[class*="pageno"],[class*="page-num"],[data-page-number]')
   const main = find('main,.cd-main')
+  const folioNode = folio || page.text.find(t => /(?:^|\D)\d{1,2}\s*[/／]\s*\d{1,2}(?:\D|$)/.test(t.copy) &&
+    (header?.contains(t.el) || footer?.contains(t.el) || t.meta))?.el || null
+  let folioPosition = 'none'
+  if (folioNode && board.width > 0 && board.height > 0) {
+    const fr = folioNode.getBoundingClientRect()
+    const cx = ((fr.left + fr.right) / 2 - board.left) / board.width
+    const cy = ((fr.top + fr.bottom) / 2 - board.top) / board.height
+    folioPosition = cy < 0.5 ? (cx < 0.5 ? 'top-left' : 'top-right') : (cx < 0.5 ? 'bottom-left' : 'bottom-right')
+  } else if (visual_hasHeaderFolio(header, footer)) {
+    folioPosition = header && /(?:^|\D)\d{1,2}\s*[/／]\s*\d{1,2}(?:\D|$)/.test(header.textContent) ? 'top-right' : 'bottom-right'
+  }
   const visual = {
     header:Boolean(header), footer:Boolean(footer),
-    folio:Boolean(folio || page.text.some(t => /(?:^|\D)\d{1,2}\s*[/／]\s*\d{1,2}(?:\D|$)/.test(t.copy) &&
-      (header?.contains(t.el) || footer?.contains(t.el) || t.meta)) ||
-      [header,footer].some(el => el && /(?:^|\D)\d{1,2}\s*[/／]\s*\d{1,2}(?:\D|$)/.test(el.textContent))),
+    folio:Boolean(folioNode || visual_hasHeaderFolio(header, footer)),
+    folioPosition,
   }
   if (footer) visual.foot = Math.round((board.bottom-footer.getBoundingClientRect().bottom)/scale)
   if (main) {
@@ -507,13 +525,13 @@ function pageFurniture(root, page, board, scale) {
   return visual
 }
 
-export function readXhsProofPage(root) {
+export function readXhsProofPage(root, onInspect = null) {
   const page = readXhsPage(root,true)
   if (!page) return null
   const roles = visualRoles(root,page)
   const board = root.getBoundingClientRect()
   const scale = board.height / 1440
-  const { paper, accent } = pagePalette(root,board,page)
+  const { paper, paperApproximate, accent } = pagePalette(root,board,page)
   const visual = { locked:[], status:root.dataset.matchStatus || '', paper:colorHex(paper), accent,
     ...pageFurniture(root,page,board,scale) }
   for (const [role, elements] of Object.entries(roles)) {
@@ -537,7 +555,8 @@ export function readXhsProofPage(root) {
     }
   }
   const title = roles.title[0]
-  if (title && ['left','start'].includes(getComputedStyle(title).textAlign)) {
+  const leftAlignedTitle = Boolean(title && ['left','start'].includes(getComputedStyle(title).textAlign))
+  if (leftAlignedTitle) {
     const lines = page.ink.filter(t => t.node && title.contains(t.node))
     if (lines.length) visual.left = Math.round(Math.min(...lines.map(t => t.left)))
   }
@@ -559,11 +578,17 @@ export function readXhsProofPage(root) {
       visual.illustration = strokes > 2*fills ? '线描' : fills > 2*strokes ? '色块' : '图形混排'
     }
   }
-  // Do not keep live DOM references in the React quality snapshot.
-  delete page.ink
-  delete page.media
-  for (const t of page.text) delete t.el
-  return { ...page, visual }
+  try {
+    if (typeof onInspect === 'function') {
+      onInspect({ root, page, roles, visual, board, scale })
+    }
+  } finally {
+    // Do not keep live DOM references in the React quality snapshot.
+    delete page.ink
+    delete page.media
+    for (const t of page.text) delete t.el
+  }
+  return { ...page, paperApproximate, leftApplicable: !title || leftAlignedTitle, visual }
 }
 
 export function tryVisualMatch(root, sheet, paths, overflow, match, adapt) {

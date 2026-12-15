@@ -38,9 +38,12 @@ import {
   xhsCardDraftSignature,
 } from './derive-draft-model.js'
 import {
+  act,
   clearDeriveDraft,
+  collectXhsPersonalTemplate,
   copyText,
   deleteDerivative,
+  deleteXhsPersonalTemplate,
   deleteXhsRun,
   dismissWechatNewspicDraft,
   dismissXhsError,
@@ -48,11 +51,15 @@ import {
   generateDerivative,
   getState,
   loadPortableMarkdown,
+  loadXhsTemplateDetail,
+  loadXhsTemplates,
   redesignXhsCard,
+  renameXhsPersonalTemplate,
   saveDerivative,
   selectXhsRun,
   setDeriveDraft,
   setState,
+  setXhsTemplateCaptureState,
   startWechatNewspicDraft,
   toast,
   useStudio,
@@ -64,13 +71,18 @@ import {
   DEFAULT_XHS_TWEAKS,
   FONT_FAMILIES,
   XHS_STYLE_PRESETS,
+  applyXhsPresetSwitch,
   buildCardStyleText,
+  buildXhsRenderOptions,
   ensureCardHtml,
   resolveArtboardClassName,
   resolveXhsThemeVars,
   synthesizeCardHtml,
   themeVarsToCssText,
 } from './xhs-card-html.js'
+import { freezeXhsTemplateCapture } from './xhs-template-capture.js'
+import { XhsTemplateCollectBanner, XhsTemplateCollectButton } from './xhs-template-actions.jsx'
+import { buildStyleInputKey, XhsPersonalTemplateLibrary } from './xhs-template-library.jsx'
 import {
   annotateArtboardDom,
   applyDomImageFraming,
@@ -1099,12 +1111,14 @@ const HistoryCover = React.memo(function HistoryCover({ payload, styleId, author
   }, [card, visible])
 
   const renderCover = () => {
-    const deckStyle = XHS_DECK_STYLES.includes(payload.deckStyle) ? payload.deckStyle : 'tech'
-    const tweaks = { ...DEFAULT_XHS_TWEAKS, ...payload.tweaks }
-    const designPrompt = payload.designPrompt || ''
-    const artDirection = payload.artDirection || null
-    const options = { index: 0, total: payload.cards.length, author, palette, deckStyle, tweaks, designPrompt, artDirection }
-    const customCss = payload.customCss || ''
+    const baseOpts = buildXhsRenderOptions(payload, { index: 0, total: payload.cards.length, author, palette })
+    const deckStyle = XHS_DECK_STYLES.includes(baseOpts.deckStyle) ? baseOpts.deckStyle : 'tech'
+    const tweaks = baseOpts.tweaks
+    const designPrompt = baseOpts.designPrompt || ''
+    const artDirection = baseOpts.artDirection || null
+    const isPersonal = baseOpts.mode === 'personal' || Boolean(baseOpts.templateSnapshot)
+    const options = { ...baseOpts, deckStyle, tweaks }
+    const customCss = baseOpts.customCss || ''
     return (
       <div className="ws-cd-scale-layer">
         <XhsArtboardShadow visualMatch={card?.visualMatch}
@@ -1112,10 +1126,10 @@ const HistoryCover = React.memo(function HistoryCover({ payload, styleId, author
           fallbackHtml={card.html ? synthesizeCardHtml(card, options) : ''}
           decorSvg={renderCardAmbientDecor({
             preset: tweaks.decor || 'auto', scope: tweaks.decorScope || 'smart',
-            cardKind: card.kind, deckStyle, designPrompt, artDirection,
+            cardKind: card.kind, deckStyle, designPrompt: isPersonal ? '' : designPrompt, artDirection,
           })}
           className={resolveArtboardClassName(card, options)}
-          themeVars={resolveXhsThemeVars({ deckStyle, palette, tweaks })}
+          themeVars={resolveXhsThemeVars({ deckStyle, palette, tweaks, templateSnapshot: baseOpts.templateSnapshot })}
           styleText={buildCardStyleText({ customCss, pageCss: card.pageCss || '' })}
           fallbackStyleText={buildCardStyleText({ customCss, pageCss: '' })}
         />
@@ -1241,7 +1255,7 @@ function usePageQuality(draft, refs, stageMode, zoom, palette, comparedRuns, ref
   }, [draft, refs, stageMode, zoom, palette, comparedRuns])
   return React.useMemo(() => {
     if (!draft) return null
-    return snapshot?.draft === draft ? auditXhsDeck(draft.cards, snapshot.pages, reference) : { pending:true, pages:[] }
+    return snapshot?.draft === draft ? auditXhsDeck(draft.cards, snapshot.pages, reference, draft.templateSnapshot || null) : { pending:true, pages:[] }
   }, [snapshot, draft, reference])
 }
 
@@ -1250,6 +1264,15 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
   const dismissedXhsErrors = useStudio(s => s.dismissedXhsErrors)
   const collabWatch = useStudio(s => s.collabWatch)
   const modelSupportsImages = useStudio(s => s.data?.modelSupportsImages ?? null)
+  const activeModelLabel = useStudio(s => s.data?.model?.model || s.data?.model?.name || '')
+  const xhsTemplateCaptures = useStudio(s => s.xhsTemplateCaptures || {})
+  const xhsTemplatesState = useStudio(s => s.xhsTemplates)
+  const allArticles = useStudio(s => s.data?.articles || [])
+  const personalTemplates = xhsTemplatesState?.templates ?? []
+  const [collectNotice, setCollectNotice] = React.useState(null)
+  const [stylePickerTab, setStylePickerTab] = React.useState('builtin')
+  const [selectedPersonalTemplateId, setSelectedPersonalTemplateId] = React.useState('')
+  const [stylePromptMap, setStylePromptMap] = React.useState({})
   const dataMpReady = useStudio(s => s.data?.mpReady)
   const mpSettings = useStudio(s => s.settings?.mp)
   const notesLabel = newspic ? '贴图文案' : '笔记文案'
@@ -1362,11 +1385,13 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
     const onPointerDown = event => {
       const target = event.target
       if (!target || typeof target.nodeType !== 'number') return
+      if (target.closest?.('.ws-xpt-detail-backdrop')) return
       if (promptPopoverRef.current?.contains(target) || promptTriggerRef.current?.contains(target)) return
       setPromptPopoverOpen(false)
     }
     const onKeyDown = event => {
       if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+        if (document.querySelector('.ws-xpt-detail-backdrop')) return
         event.preventDefault()
         event.stopPropagation()
         setPromptPopoverOpen(false)
@@ -1605,12 +1630,13 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
 
   const palette = article.xhsPalette ?? DEFAULT_PALETTE
   const author = brand?.author || ''
-  const deckStyle = XHS_DECK_STYLES.includes(draft?.deckStyle) ? draft.deckStyle : 'tech'
-  const tweaks = { ...DEFAULT_XHS_TWEAKS, ...(draft?.tweaks || {}) }
+  const draftRenderBase = React.useMemo(() => buildXhsRenderOptions(draft || {}), [draft])
+  const deckStyle = XHS_DECK_STYLES.includes(draftRenderBase.deckStyle) ? draftRenderBase.deckStyle : 'tech'
+  const tweaks = draftRenderBase.tweaks
   const currentPreset = XHS_STYLE_PRESETS.find(p => p.id === (tweaks.preset || 'claude')) || XHS_STYLE_PRESETS[0]
   const themeVars = React.useMemo(
-    () => resolveXhsThemeVars({ deckStyle, palette, tweaks }),
-    [deckStyle, palette, draft?.tweaks],
+    () => resolveXhsThemeVars({ deckStyle, palette, tweaks, templateSnapshot: draftRenderBase.templateSnapshot }),
+    [deckStyle, palette, tweaks, draftRenderBase.templateSnapshot],
   )
   const allRunsStale = xhsRuns.every(run => run.stale)
   React.useLayoutEffect(() => {
@@ -1629,8 +1655,22 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
     if (!run) return null
     if (run.id === activeRunId && draft) return draft
     const local = deriveDrafts[deriveDraftKey(article.id, 'xhs', run.id)]
-    return local?.payload ?? run.payload ?? null
+    return resolveXhsEditorState(run, local).draft
   }, [activeRunId, draft, deriveDrafts, article.id])
+
+  const freezeRunForTemplate = React.useCallback((targetRunId = activeRunId, operationId = '') => (
+    freezeXhsTemplateCapture({
+      articleId: article.id,
+      runId: targetRunId || activeRunId,
+      xhsRuns,
+      activeRecord: record,
+      deriveDrafts,
+      styleSource,
+      palette,
+      operationId,
+    })
+  ), [article.id, activeRunId, xhsRuns, record, deriveDrafts, styleSource, palette])
+  void freezeRunForTemplate
   const cards = draft?.cards ?? []
   const safeSelected = Math.min(selectedIndex, Math.max(0, cards.length - 1))
   const lightboxRuns = React.useMemo(
@@ -1738,16 +1778,15 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
   const selectedCardHtml = React.useMemo(() => {
     if (!selectedCard) return ''
     return ensureCardHtml(selectedCard, {
+      ...draftRenderBase,
       index: safeSelected,
       total: cards.length,
       author,
       palette,
       deckStyle,
       tweaks,
-      designPrompt: draft?.designPrompt || '',
-      artDirection: draft?.artDirection || null,
     })
-  }, [selectedCard, safeSelected, cards.length, author, palette, deckStyle, draft?.tweaks, draft?.designPrompt, draft?.artDirection])
+  }, [selectedCard, safeSelected, cards.length, author, palette, deckStyle, tweaks, draftRenderBase])
 
   // 当选中卡片、选中元素、HTML 或缩放变化时，标注 DOM 并读取计算样式与坐标框
   React.useLayoutEffect(() => {
@@ -1871,7 +1910,10 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
 
   // 配色主题与版式 HTML 完全正交：切换配色仅更新 --xhs-* CSS 变量，绝不覆盖卡片 HTML
   const switchStylePreset = presetId => {
-    updateTweaks({ preset: presetId, accent: '', surface: '', cardBg: '' })
+    updateDraft(prev => ({
+      ...prev,
+      tweaks: applyXhsPresetSwitch(prev.tweaks, presetId),
+    }))
   }
 
   const appendRefImages = async (fileList, { max, currentCount, setter, label }) => {
@@ -2250,20 +2292,17 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
     const targetCards = targetPayload?.cards ?? []
     const card = targetCards[index]
     if (!card || exportingCards) return
-    const targetDeckStyle = XHS_DECK_STYLES.includes(targetPayload?.deckStyle) ? targetPayload.deckStyle : 'tech'
-    const targetTweaks = { ...DEFAULT_XHS_TWEAKS, ...(targetPayload?.tweaks || {}) }
+    const targetRenderOpts = buildXhsRenderOptions(targetPayload || {}, {
+      index,
+      total: targetCards.length,
+      palette,
+      author,
+    })
     setDownloadingCard(`${targetRun?.id ?? 'active'}:${index}`)
     try {
       const { blob, extension } = await renderCardDownload(card, {
-        index,
-        total: targetCards.length,
-        palette,
-        author,
-        deckStyle: targetDeckStyle,
-        tweaks: targetTweaks,
-        customCss: targetPayload?.customCss || '',
-        designPrompt: targetPayload?.designPrompt || '',
-        artDirection: targetPayload?.artDirection || null,
+        ...targetRenderOpts,
+        deckStyle: XHS_DECK_STYLES.includes(targetRenderOpts.deckStyle) ? targetRenderOpts.deckStyle : 'tech',
       })
       const num = String(index + 1).padStart(2, '0')
       const styleSuffix = xhsRuns.length > 1 && targetRun?.styleLabel ? `-${safeFileBase(targetRun.styleLabel)}` : ''
@@ -2283,8 +2322,12 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
   const downloadRunZip = async (targetRun = activeRun, targetPayload = draft) => {
     const targetCards = targetPayload?.cards ?? []
     if (!targetCards.length || exportingCards) return
-    const targetDeckStyle = XHS_DECK_STYLES.includes(targetPayload?.deckStyle) ? targetPayload.deckStyle : 'tech'
-    const targetTweaks = { ...DEFAULT_XHS_TWEAKS, ...(targetPayload?.tweaks || {}) }
+    const targetRenderBase = buildXhsRenderOptions(targetPayload || {}, {
+      total: targetCards.length,
+      palette,
+      author,
+    })
+    const targetDeckStyle = XHS_DECK_STYLES.includes(targetRenderBase.deckStyle) ? targetRenderBase.deckStyle : 'tech'
     setPacking(true)
     setExportingRunId(targetRun?.id ?? 'active')
     try {
@@ -2297,15 +2340,9 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
         while (cursor < targetCards.length) {
           const i = cursor++
           const { blob, extension } = await renderCardDownload(targetCards[i], {
+            ...targetRenderBase,
             index: i,
-            total: targetCards.length,
-            palette,
-            author,
             deckStyle: targetDeckStyle,
-            tweaks: targetTweaks,
-            customCss: targetPayload?.customCss || '',
-            designPrompt: targetPayload?.designPrompt || '',
-            artDirection: targetPayload?.artDirection || null,
           })
           const data = new Uint8Array(await blob.arrayBuffer())
           files[i] = { name: `${base}${styleSuffix}-${String(i + 1).padStart(2, '0')}.${extension}`, data }
@@ -2447,17 +2484,15 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
         while (cursor < dirtyIndices.length) {
           const i = dirtyIndices[cursor++]
           if (newspicSessionRef.current !== session) return
-          const { blob, extension } = await renderCardDownload(targetCards[i], {
+          const newspicRenderOpts = buildXhsRenderOptions(targetPayload || {}, {
             index: i,
             total: targetCards.length,
             palette,
             author,
             deckStyle: targetDeckStyle,
             tweaks: targetTweaks,
-            customCss: targetPayload?.customCss || '',
-            designPrompt: targetPayload?.designPrompt || '',
-            artDirection: targetPayload?.artDirection || null,
           })
+          const { blob, extension } = await renderCardDownload(targetCards[i], newspicRenderOpts)
           if (newspicSessionRef.current !== session) return
           const data = new Uint8Array(await blob.arrayBuffer())
           const objUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
@@ -2889,173 +2924,278 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
     ? zoomPresets
     : [...zoomPresets, roundedZoom].sort((a, b) => a - b)
 
-  const selectedStyle = resolveXhsLayoutStyle(designPrompt)?.id || 'auto'
-  const designPromptCount = charCount(designPrompt)
+  const selectedStyle = selectedPersonalTemplateId ? 'personal' : (resolveXhsLayoutStyle(designPrompt)?.id || 'auto')
+  const selectedPersonalTemplate = React.useMemo(
+    () => (selectedPersonalTemplateId ? personalTemplates.find(t => t.id === selectedPersonalTemplateId) ?? null : null),
+    [personalTemplates, selectedPersonalTemplateId],
+  )
+  const activeGenerationMode = stylePickerTab === 'personal' && selectedPersonalTemplate
+    ? 'personal'
+    : (selectedStyle === 'auto' ? 'auto' : 'kit')
+  const awaitingPersonalTemplate = stylePickerTab === 'personal' && !selectedPersonalTemplate
+  const activePromptInputKey = buildStyleInputKey(
+    article.id,
+    activeGenerationMode,
+    activeGenerationMode === 'personal' ? selectedPersonalTemplate.id : (activeGenerationMode === 'kit' ? selectedStyle : ''),
+  )
+  const activePromptValue = activeGenerationMode === 'personal'
+    ? (stylePromptMap[activePromptInputKey] ?? '')
+    : designPrompt
+  const updateActivePrompt = nextValue => {
+    if (activeGenerationMode === 'personal') {
+      setStylePromptMap(prev => ({ ...prev, [activePromptInputKey]: nextValue }))
+    } else {
+      setDesignPrompt(nextValue)
+      setStylePromptMap(prev => ({ ...prev, [activePromptInputKey]: nextValue }))
+    }
+    if (charCount(nextValue) <= DERIVE_LIMITS.xhs.designPrompt) {
+      setDesignPasteOver(null)
+    }
+  }
+
+  React.useEffect(() => {
+    if (!record || promptPopoverOpen || stylePickerTab === 'personal') {
+      void loadXhsTemplates()
+    }
+  }, [record, promptPopoverOpen, stylePickerTab])
+
+  const designPromptCount = charCount(activePromptValue)
   const designPromptOver = designPromptCount > DERIVE_LIMITS.xhs.designPrompt
   const cardPromptCount = charCount(cardPrompt)
   const cardPromptOver = cardPromptCount > DERIVE_LIMITS.xhs.cardPrompt
   const renderPromptBar = () => (
     <div className="ws-cd-prompt-bar" aria-label="视觉设计想法">
-      <span className="ws-cd-prompt-label">版式</span>
-      <div className="ws-style-gallery" role="radiogroup" aria-label="图卡视觉风格模板">
-        {DESIGN_PROMPT_CHIPS.map(chip => {
-          const active = selectedStyle === chip.id
-          return (
-            <button
-              key={chip.id}
-              data-style={chip.id}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              className={`ws-style-card ${active ? 'is-on' : ''}`}
-              disabled={busy || archived}
-              onClick={() => {
-                setDesignPrompt(chip.value)
-                setDesignPasteOver(null)
-              }}
-            >
-              <div className="ws-style-thumb-frame">
-                <StyleTemplateThumbnail id={chip.id} />
-                {active ? (
-                  <span className="ws-style-thumb-check">
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
-                  </span>
-                ) : null}
-              </div>
-              <span className="ws-style-card-title">{chip.label}</span>
-              {chip.id === 'auto' && <span className="ws-style-auto-note">{chip.tagline}</span>}
-            </button>
-          )
-        })}
-      </div>
       <div className="ws-cd-prompt-head">
-        <span className="ws-cd-prompt-label is-section">设计想法（可选）</span>
-        <span
-          className={`ws-derive-count ${designPromptOver ? 'is-over' : ''}`}
-          aria-live="polite"
-        >
-          {designPromptCount} / {DERIVE_LIMITS.xhs.designPrompt} 字
-        </span>
-      </div>
-      <textarea
-        aria-label="设计想法（可选）"
-        aria-invalid={designPromptOver || undefined}
-        className={`ws-cd-prompt-input ${designPromptOver ? 'is-over' : ''}`}
-        rows={3}
-        placeholder="比如：深色底，大号数字，少用图标。不写就按文章内容自己定。"
-        value={designPrompt}
-        disabled={busy || archived}
-        onChange={e => {
-          const nextValue = e.target.value
-          setDesignPrompt(nextValue)
-          if (charCount(nextValue) <= DERIVE_LIMITS.xhs.designPrompt) {
-            setDesignPasteOver(null)
-          }
-        }}
-        onPaste={event => {
-          const files = extractClipboardImageFiles(event)
-          if (files.length) {
-            event.preventDefault()
-            void appendRefImages(files, { max: DERIVE_LIMITS.xhs.referenceImages, currentCount: deckRefImages.length, setter: setDeckRefImages, label: '整套设计' })
-            return
-          }
-          const pastedText = event.clipboardData?.getData('text/plain') || ''
-          if (!pastedText) return
-          const check = measureXhsPromptPaste({
-            currentValue: designPrompt,
-            pastedText,
-            selectionStart: event.currentTarget.selectionStart,
-            selectionEnd: event.currentTarget.selectionEnd,
-            limit: DERIVE_LIMITS.xhs.designPrompt,
-          })
-          if (check.exceeded) {
-            setDesignPasteOver({ count: check.count, over: check.over })
-            toast(`粘贴内容超出整套设计提示词 ${check.limit} 字上限（当前 ${check.count} 字，多出 ${check.over} 字），已完整保留未截断，请精简后再生成。`, true)
-          } else {
-            setDesignPasteOver(null)
-          }
-        }}
-      />
-      {designPromptOver ? (
-        <p className="ws-cd-prompt-alert" role="alert">
-          {designPasteOver
-            ? `粘贴内容超出 ${DERIVE_LIMITS.xhs.designPrompt} 字上限（当前 ${designPromptCount} 字，多出 ${designPromptCount - DERIVE_LIMITS.xhs.designPrompt} 字），已完整保留未截断，请精简后再生成。`
-            : `设计想法超出 ${DERIVE_LIMITS.xhs.designPrompt} 字上限（当前 ${designPromptCount} 字，多出 ${designPromptCount - DERIVE_LIMITS.xhs.designPrompt} 字），请精简后再生成。`}
-        </p>
-      ) : null}
-      <div className="ws-cd-prompt-row">
-        <input
-          ref={deckRefInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          multiple
-          hidden
-          onChange={event => {
-            const files = event.target.files
-            void appendRefImages(files, { max: DERIVE_LIMITS.xhs.referenceImages, currentCount: deckRefImages.length, setter: setDeckRefImages, label: '整套设计' })
-            event.target.value = ''
-          }}
-        />
-        <button
-          type="button"
-          className="ws-btn"
-          disabled={busy || archived || deckRefImages.length >= DERIVE_LIMITS.xhs.referenceImages}
-          onClick={() => deckRefInputRef.current?.click()}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><polyline points="21 15 16 10 5 21" /></svg>
-          添加参考图{deckRefImages.length > 0 ? ` ${deckRefImages.length}/${DERIVE_LIMITS.xhs.referenceImages}` : ''}
-        </button>
-        <span className="ws-cd-vision-hint">{`最多 ${DERIVE_LIMITS.xhs.referenceImages} 张，也可以直接粘贴截图`}</span>
-        {designPrompt ? (
+        <span className="ws-cd-prompt-label">版式</span>
+        <div className="ws-xpt-picker-tabs" role="tablist" aria-label="选择版式来源">
           <button
             type="button"
-            className="ws-link"
-            disabled={busy}
+            role="tab"
+            aria-selected={stylePickerTab === 'builtin'}
+            className={`ws-xpt-picker-tab ${stylePickerTab === 'builtin' ? 'is-on' : ''}`}
             onClick={() => {
-              setDesignPrompt('')
+              setStylePickerTab('builtin')
+              setSelectedPersonalTemplateId('')
               setDesignPasteOver(null)
             }}
           >
-            清空
+            自由与内置
           </button>
-        ) : null}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={stylePickerTab === 'personal'}
+            className={`ws-xpt-picker-tab ${stylePickerTab === 'personal' ? 'is-on' : ''}`}
+            onClick={() => {
+              setStylePickerTab('personal')
+              void loadXhsTemplates()
+            }}
+          >
+            我的模板（{personalTemplates.length}）
+          </button>
+        </div>
       </div>
-      {deckRefImages.length > 0 ? (
-        <div className="ws-cd-ref-strip" aria-label="已上传的整套设计参考图">
-          {deckRefImages.map((src, idx) => (
-            <div key={`${idx}-${src.slice(-16)}`} className="ws-cd-ref-thumb">
-              <img src={src} alt={`参考图 ${idx + 1}`} />
+
+      {stylePickerTab === 'personal' ? (
+        <XhsPersonalTemplateLibrary
+          templates={personalTemplates}
+          loading={Boolean(xhsTemplatesState?.loading)}
+          selectedId={selectedPersonalTemplate?.id || ''}
+          disabled={busy || archived}
+          onSelect={tpl => {
+            setSelectedPersonalTemplateId(tpl?.id || '')
+            setDesignPasteOver(null)
+          }}
+          onLoadDetail={loadXhsTemplateDetail}
+          onRename={renameXhsPersonalTemplate}
+          onDelete={deleteXhsPersonalTemplate}
+          hasSource={src => Boolean(src?.articleId && allArticles.some(a => a.id === src.articleId))}
+          onLocateSource={tpl => {
+            if (!tpl?.source?.articleId) return
+            setPromptPopoverOpen(false)
+            if (tpl.source.articleId !== article.id) {
+              void act('articles/select', { id: tpl.source.articleId })
+            } else if (tpl.source.runId) {
+              void selectXhsRun({ id: article.id, runId: tpl.source.runId })
+            }
+          }}
+        />
+      ) : (
+        <div className="ws-style-gallery" role="radiogroup" aria-label="图卡视觉风格模板">
+          {DESIGN_PROMPT_CHIPS.map(chip => {
+            const active = activeGenerationMode !== 'personal' && selectedStyle === chip.id
+            return (
               <button
+                key={chip.id}
+                data-style={chip.id}
                 type="button"
-                className="ws-cd-ref-remove"
-                aria-label={`移除第 ${idx + 1} 张参考图`}
-                disabled={busy}
-                onClick={() => setDeckRefImages(prev => prev.filter((_, i) => i !== idx))}
+                role="radio"
+                aria-checked={active}
+                className={`ws-style-card ${active ? 'is-on' : ''}`}
+                disabled={busy || archived}
+                onClick={() => {
+                  setSelectedPersonalTemplateId('')
+                  const nextKey = buildStyleInputKey(article.id, chip.id === 'auto' ? 'auto' : 'kit', chip.id === 'auto' ? '' : chip.id)
+                  if (chip.id === 'auto' && Object.hasOwn(stylePromptMap, nextKey)) {
+                    setDesignPrompt(stylePromptMap[nextKey])
+                  } else {
+                    setDesignPrompt(chip.value)
+                  }
+                  setDesignPasteOver(null)
+                }}
               >
-                ×
+                <div className="ws-style-thumb-frame">
+                  <StyleTemplateThumbnail id={chip.id} />
+                  {active ? (
+                    <span className="ws-style-thumb-check">
+                      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+                    </span>
+                  ) : null}
+                </div>
+                <span className="ws-style-card-title">{chip.label}</span>
+                {chip.id === 'auto' && <span className="ws-style-auto-note">{chip.tagline}</span>}
               </button>
-            </div>
-          ))}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 }}>
-            <span className={`ws-cd-vision-hint ${modelSupportsImages === false ? 'is-warn' : modelSupportsImages === true ? 'is-ok' : ''}`}>
-              {modelSupportsImages === false
-                ? '当前模型看不了图，生成时会忽略参考图。想用参考图请换一个能识图的模型。'
-                : modelSupportsImages === true
-                  ? '当前模型能看图，会参考这些图的版式和气质，文字仍按原文。'
-                  : '能识图的模型会参考这些图；不能识图的只按文字生成。'}
+            )
+          })}
+        </div>
+      )}
+
+      {awaitingPersonalTemplate ? (
+        personalTemplates.length > 0 ? (
+          <p className="ws-cd-vision-hint">先在上方点选一套模板，选中后可直接生成或填写本次补充要求。</p>
+        ) : null
+      ) : (
+        <>
+          <div className="ws-cd-prompt-head">
+            <span className="ws-cd-prompt-label is-section">
+              {selectedPersonalTemplate
+                ? `本次补充要求（可选） · 已选「${selectedPersonalTemplate.name}」`
+                : '设计想法（可选）'}
             </span>
+            <span
+              className={`ws-derive-count ${designPromptOver ? 'is-over' : ''}`}
+              aria-live="polite"
+            >
+              {designPromptCount} / {DERIVE_LIMITS.xhs.designPrompt} 字
+            </span>
+          </div>
+          <textarea
+            aria-label={selectedPersonalTemplate ? '本次补充要求（可选）' : '设计想法（可选）'}
+            aria-invalid={designPromptOver || undefined}
+            className={`ws-cd-prompt-input ${designPromptOver ? 'is-over' : ''}`}
+            rows={3}
+            placeholder={selectedPersonalTemplate
+              ? '比如：这次用暖色落日、少用插画。不写就完整沿用所选模板。'
+              : '比如：深色底，大号数字，少用图标。不写就按文章内容自己定。'}
+            value={activePromptValue}
+            disabled={busy || archived}
+            onChange={e => updateActivePrompt(e.target.value)}
+            onPaste={event => {
+              const files = extractClipboardImageFiles(event)
+              if (files.length) {
+                event.preventDefault()
+                void appendRefImages(files, { max: DERIVE_LIMITS.xhs.referenceImages, currentCount: deckRefImages.length, setter: setDeckRefImages, label: '整套设计' })
+                return
+              }
+              const pastedText = event.clipboardData?.getData('text/plain') || ''
+              if (!pastedText) return
+              const check = measureXhsPromptPaste({
+                currentValue: activePromptValue,
+                pastedText,
+                selectionStart: event.currentTarget.selectionStart,
+                selectionEnd: event.currentTarget.selectionEnd,
+                limit: DERIVE_LIMITS.xhs.designPrompt,
+              })
+              if (check.exceeded) {
+                setDesignPasteOver({ count: check.count, over: check.over })
+                toast(`粘贴内容超出整套设计提示词 ${check.limit} 字上限（当前 ${check.count} 字，多出 ${check.over} 字），已完整保留未截断，请精简后再生成。`, true)
+              } else {
+                setDesignPasteOver(null)
+              }
+            }}
+          />
+          {designPromptOver ? (
+            <p className="ws-cd-prompt-alert" role="alert">
+              {designPasteOver
+                ? `粘贴内容超出 ${DERIVE_LIMITS.xhs.designPrompt} 字上限（当前 ${designPromptCount} 字，多出 ${designPromptCount - DERIVE_LIMITS.xhs.designPrompt} 字），已完整保留未截断，请精简后再生成。`
+                : `设计想法超出 ${DERIVE_LIMITS.xhs.designPrompt} 字上限（当前 ${designPromptCount} 字，多出 ${designPromptCount - DERIVE_LIMITS.xhs.designPrompt} 字），请精简后再生成。`}
+            </p>
+          ) : null}
+          <div className="ws-cd-prompt-row">
+            <input
+              ref={deckRefInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              hidden
+              onChange={event => {
+                const files = event.target.files
+                void appendRefImages(files, { max: DERIVE_LIMITS.xhs.referenceImages, currentCount: deckRefImages.length, setter: setDeckRefImages, label: '整套设计' })
+                event.target.value = ''
+              }}
+            />
             <button
               type="button"
-              className="ws-link"
-              style={{ fontSize: '11.5px', alignSelf: 'flex-start' }}
-              disabled={busy}
-              onClick={() => setDeckRefImages([])}
+              className="ws-btn"
+              disabled={busy || archived || deckRefImages.length >= DERIVE_LIMITS.xhs.referenceImages}
+              onClick={() => deckRefInputRef.current?.click()}
             >
-              清空参考图
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="9" cy="9" r="2" /><polyline points="21 15 16 10 5 21" /></svg>
+              添加参考图{deckRefImages.length > 0 ? ` ${deckRefImages.length}/${DERIVE_LIMITS.xhs.referenceImages}` : ''}
             </button>
+            <span className="ws-cd-vision-hint">{`最多 ${DERIVE_LIMITS.xhs.referenceImages} 张，也可以直接粘贴截图`}</span>
+            {activePromptValue ? (
+              <button
+                type="button"
+                className="ws-link"
+                disabled={busy}
+                onClick={() => {
+                  updateActivePrompt('')
+                  setDesignPasteOver(null)
+                }}
+              >
+                清空
+              </button>
+            ) : null}
           </div>
-        </div>
-      ) : null}
+          {deckRefImages.length > 0 ? (
+            <div className="ws-cd-ref-strip" aria-label="已上传的整套设计参考图">
+              {deckRefImages.map((src, idx) => (
+                <div key={`${idx}-${src.slice(-16)}`} className="ws-cd-ref-thumb">
+                  <img src={src} alt={`参考图 ${idx + 1}`} />
+                  <button
+                    type="button"
+                    className="ws-cd-ref-remove"
+                    aria-label={`移除第 ${idx + 1} 张参考图`}
+                    disabled={busy}
+                    onClick={() => setDeckRefImages(prev => prev.filter((_, i) => i !== idx))}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 }}>
+                <span className={`ws-cd-vision-hint ${modelSupportsImages === false ? 'is-warn' : modelSupportsImages === true ? 'is-ok' : ''}`}>
+                  {modelSupportsImages === false
+                    ? '当前模型看不了图，生成时会忽略参考图。想用参考图请换一个能识图的模型。'
+                    : modelSupportsImages === true
+                      ? '当前模型能看图，会参考这些图的版式和气质，文字仍按原文。'
+                      : '能识图的模型会参考这些图；不能识图的只按文字生成。'}
+                </span>
+                <button
+                  type="button"
+                  className="ws-link"
+                  style={{ fontSize: '11.5px', alignSelf: 'flex-start' }}
+                  disabled={busy}
+                  onClick={() => setDeckRefImages([])}
+                >
+                  清空参考图
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </>
+      )}
     </div>
   )
 
@@ -3127,6 +3267,25 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
               </button>
             ) : null}
 
+            {activeRun ? (
+              <XhsTemplateCollectButton
+                articleId={article.id}
+                run={activeRun}
+                runOrder={activeRunOrder}
+                xhsRuns={xhsRuns}
+                activeRecord={record}
+                deriveDrafts={deriveDrafts}
+                styleSource={styleSource}
+                palette={palette}
+                captureState={xhsTemplateCaptures[`${article.id}:${activeRun.id}`] || null}
+                onCaptureState={setXhsTemplateCaptureState}
+                onNotice={setCollectNotice}
+                collectFn={collectXhsPersonalTemplate}
+                modelLabel={activeModelLabel}
+                disabled={generatingXhs}
+              />
+            ) : null}
+
             <span className="ws-grow" />
 
             {dirty ? (
@@ -3167,6 +3326,30 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
             </div>
           </div>
         ) : null}
+
+        <XhsTemplateCollectBanner
+          notice={collectNotice?.articleId && collectNotice.articleId !== article.id ? null : collectNotice}
+          onDismiss={() => setCollectNotice(null)}
+          onView={() => {
+            setCollectNotice(null)
+            setStylePickerTab('personal')
+            setPromptPopoverOpen(true)
+            void loadXhsTemplates()
+          }}
+          onUndo={async ({ id, articleId: undoArticleId, runId: undoRunId }) => {
+            // 撤销只针对刚建的这条记录：后台提炼或改名会推高修订号，这里不做修订校验，并按真实结果提示
+            const result = await deleteXhsPersonalTemplate({ id, expectedRevision: null })
+            if (result?.outcome === 'deleted' || result?.outcome === 'not_found') {
+              setXhsTemplateCaptureState(`${undoArticleId}:${undoRunId}`, null)
+              toast('已撤销本次个人模板收藏')
+            } else {
+              toast(result?.error || '撤销失败，请在我的模板中手动删除')
+            }
+          }}
+          collectFn={collectXhsPersonalTemplate}
+          onNotice={setCollectNotice}
+          onCaptureState={setXhsTemplateCaptureState}
+        />
 
         {record && draft && paletteMounted ? (
           <div
@@ -3417,10 +3600,20 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
               <button
                 type="button"
                 className="ws-xe-btn is-outline"
-                disabled={busy || archived || designPromptOver}
+                disabled={busy || archived || designPromptOver || awaitingPersonalTemplate}
                 onClick={() => {
                   setPromptPopoverOpen(false)
-                  onGenerate('xhs', undefined, { dirty, record, draft, runId: activeRunId, designPrompt, referenceImages: deckRefImages })
+                  onGenerate('xhs', undefined, {
+                    dirty,
+                    record,
+                    draft,
+                    runId: activeRunId,
+                    mode: activeGenerationMode,
+                    templateId: selectedPersonalTemplate?.id || '',
+                    templateRevision: selectedPersonalTemplate?.revision ?? null,
+                    designPrompt: activePromptValue,
+                    referenceImages: deckRefImages,
+                  })
                 }}
               >
                 按这个风格再做一套
@@ -3481,6 +3674,23 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                         </span>
                       </span>
                     </button>
+                    <XhsTemplateCollectButton
+                      articleId={article.id}
+                      run={run}
+                      runOrder={order}
+                      xhsRuns={xhsRuns}
+                      activeRecord={record}
+                      deriveDrafts={deriveDrafts}
+                      styleSource={styleSource}
+                      palette={palette}
+                      captureState={xhsTemplateCaptures[`${article.id}:${run.id}`] || null}
+                      onCaptureState={setXhsTemplateCaptureState}
+                      onNotice={setCollectNotice}
+                      collectFn={collectXhsPersonalTemplate}
+                      modelLabel={activeModelLabel}
+                      compact
+                      disabled={generatingXhs}
+                    />
                     <button
                       type="button"
                       className="ws-cd-history-delete"
@@ -3725,8 +3935,16 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                     <button
                       type="button"
                       className="ws-btn is-primary"
-                      disabled={busy || archived || designPromptOver}
-                      onClick={() => onGenerate('xhs', undefined, { dirty: false, record: null, designPrompt, referenceImages: deckRefImages })}
+                      disabled={busy || archived || designPromptOver || awaitingPersonalTemplate}
+                      onClick={() => onGenerate('xhs', undefined, {
+                        dirty: false,
+                        record: null,
+                        mode: activeGenerationMode,
+                        templateId: selectedPersonalTemplate?.id || '',
+                        templateRevision: selectedPersonalTemplate?.revision ?? null,
+                        designPrompt: activePromptValue,
+                        referenceImages: deckRefImages,
+                      })}
                     >
                       {pending === 'derive/xhs' ? '正在启动…' : newspic ? '生成贴图' : '生成小红书图文'}
                     </button>
@@ -3845,11 +4063,13 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                       const runPayload = getRunDisplayPayload(run)
                       if (!runPayload) return null
                       const runCards = runPayload.cards ?? []
-                      const runDeckStyle = XHS_DECK_STYLES.includes(runPayload.deckStyle) ? runPayload.deckStyle : 'tech'
-                      const runTweaks = { ...DEFAULT_XHS_TWEAKS, ...(runPayload.tweaks || {}) }
+                      const runRenderBase = buildXhsRenderOptions(runPayload, { palette, author, total: runCards.length })
+                      const runDeckStyle = XHS_DECK_STYLES.includes(runRenderBase.deckStyle) ? runRenderBase.deckStyle : 'tech'
+                      const runTweaks = runRenderBase.tweaks
+                      const runIsPersonal = runRenderBase.mode === 'personal' || Boolean(runRenderBase.templateSnapshot)
                       const runThemeVars = isActiveRun
                         ? themeVars
-                        : resolveXhsThemeVars({ deckStyle: runDeckStyle, palette, tweaks: runTweaks })
+                        : resolveXhsThemeVars({ deckStyle: runDeckStyle, palette, tweaks: runTweaks, templateSnapshot: runRenderBase.templateSnapshot })
                       const runHasUnsaved = Boolean(deriveDrafts[deriveDraftKey(article.id, 'xhs', run.id)])
                       const scaledW = Math.round(1080 * zoom)
                       const scaledH = Math.round(1440 * zoom)
@@ -3872,6 +4092,23 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                               《{runPayload.title || article.title || '未命名'}》 · {runCards.length} 页 · {formatXhsRunTime(run.createdAt)}
                             </span>
                             <div className="ws-cd-compare-row-actions">
+                              <XhsTemplateCollectButton
+                                articleId={article.id}
+                                run={run}
+                                runOrder={runOrder}
+                                xhsRuns={xhsRuns}
+                                activeRecord={record}
+                                deriveDrafts={deriveDrafts}
+                                styleSource={styleSource}
+                                palette={palette}
+                                captureState={xhsTemplateCaptures[`${article.id}:${run.id}`] || null}
+                                onCaptureState={setXhsTemplateCaptureState}
+                                onNotice={setCollectNotice}
+                                collectFn={collectXhsPersonalTemplate}
+                                modelLabel={activeModelLabel}
+                                compact
+                                disabled={generatingXhs}
+                              />
                               {!isActiveRun ? (
                                 <button
                                   type="button"
@@ -3937,22 +4174,14 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                               const isCardPending = isActiveRun && isCardPendingAt(index, card)
                               const isCardActive = isCardPending && isCardActiveAt(index)
                               const pageNo = String(index + 1).padStart(2, '0')
+                              const cardRenderOpts = { ...runRenderBase, index, deckStyle: runDeckStyle }
                               const cardHtml = isCardPending
                                 ? ''
-                                : ensureCardHtml(card, {
-                                  index,
-                                  total: runCards.length,
-                                  author,
-                                  palette,
-                                  deckStyle: runDeckStyle,
-                                  tweaks: runTweaks,
-                                  designPrompt: runPayload.designPrompt || '',
-                                  artDirection: runPayload.artDirection || null,
-                                })
+                                : ensureCardHtml(card, cardRenderOpts)
                               const cardStyleText = isCardPending
                                 ? ''
                                 : buildCardStyleText({
-                                  customCss: runPayload.customCss || '',
+                                  customCss: runRenderBase.customCss || '',
                                   pageCss: card.pageCss || '',
                                 })
 
@@ -4057,28 +4286,19 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                                       >
                                         <XhsArtboardShadow visualMatch={card?.visualMatch}
                                           html={cardHtml}
-                                          fallbackHtml={card?.html ? synthesizeCardHtml(card, {
-                                            index,
-                                            total: runCards.length,
-                                            author,
-                                            palette,
-                                            deckStyle: runDeckStyle,
-                                            tweaks: runTweaks,
-                                            designPrompt: runPayload.designPrompt || '',
-                                            artDirection: runPayload.artDirection || null,
-                                          }) : ''}
+                                          fallbackHtml={card?.html ? synthesizeCardHtml(card, cardRenderOpts) : ''}
                                           decorSvg={renderCardAmbientDecor({
                                             preset: runTweaks.decor || 'auto',
                                             scope: runTweaks.decorScope || 'smart',
                                             cardKind: card.kind,
                                             deckStyle: runDeckStyle,
-                                            designPrompt: runPayload.designPrompt || '',
-                                            artDirection: runPayload.artDirection || null,
+                                            designPrompt: runIsPersonal ? '' : (runRenderBase.designPrompt || ''),
+                                            artDirection: runRenderBase.artDirection || null,
                                           })}
-                                          className={resolveArtboardClassName(card, runPayload)}
+                                          className={resolveArtboardClassName(card, cardRenderOpts)}
                                           themeVars={runThemeVars}
                                           styleText={cardStyleText}
-                                          fallbackStyleText={buildCardStyleText({ customCss: runPayload.customCss || '', pageCss: '' })}
+                                          fallbackStyleText={buildCardStyleText({ customCss: runRenderBase.customCss || '', pageCss: '' })}
                                           onArtboardReady={isActiveRun ? (el => { artboardRefs.current[index] = el }) : undefined}
                                         />
                                         {isSelected && inspector?.rect ? (
@@ -4143,22 +4363,15 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                         const isCardPending = isCardPendingAt(index, card)
                         const isCardActive = isCardPending && isCardActiveAt(index)
                         const pageNo = String(index + 1).padStart(2, '0')
+                        const cardRenderOpts = { ...draftRenderBase, index, total: cards.length, author, palette, deckStyle, tweaks }
+                        const draftIsPersonal = draftRenderBase.mode === 'personal' || Boolean(draftRenderBase.templateSnapshot)
                         const cardHtml = isCardPending
                           ? ''
-                          : ensureCardHtml(card, {
-                            index,
-                            total: cards.length,
-                            author,
-                            palette,
-                            deckStyle,
-                            tweaks,
-                            designPrompt: draft?.designPrompt || '',
-                            artDirection: draft?.artDirection || null,
-                          })
+                          : ensureCardHtml(card, cardRenderOpts)
                         const cardStyleText = isCardPending
                           ? ''
                           : buildCardStyleText({
-                            customCss: draft?.customCss || '',
+                            customCss: draftRenderBase.customCss || '',
                             pageCss: card.pageCss || '',
                           })
                         const scaledW = Math.round(1080 * zoom)
@@ -4260,28 +4473,19 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                                 >
                                   <XhsArtboardShadow visualMatch={card?.visualMatch}
                                     html={cardHtml}
-                                    fallbackHtml={card?.html ? synthesizeCardHtml(card, {
-                                      index,
-                                      total: cards.length,
-                                      author,
-                                      palette,
-                                      deckStyle,
-                                      tweaks,
-                                      designPrompt: draft?.designPrompt || '',
-                                      artDirection: draft?.artDirection || null,
-                                    }) : ''}
+                                    fallbackHtml={card?.html ? synthesizeCardHtml(card, cardRenderOpts) : ''}
                                     decorSvg={renderCardAmbientDecor({
                                       preset: tweaks.decor || 'auto',
                                       scope: tweaks.decorScope || 'smart',
                                       cardKind: card.kind,
                                       deckStyle,
-                                      designPrompt: draft?.designPrompt || '',
-                                      artDirection: draft?.artDirection || null,
+                                      designPrompt: draftIsPersonal ? '' : (draftRenderBase.designPrompt || ''),
+                                      artDirection: draftRenderBase.artDirection || null,
                                     })}
-                                    className={resolveArtboardClassName(card, draft)}
+                                    className={resolveArtboardClassName(card, cardRenderOpts)}
                                     themeVars={themeVars}
                                     styleText={cardStyleText}
-                                    fallbackStyleText={buildCardStyleText({ customCss: draft?.customCss || '', pageCss: '' })}
+                                    fallbackStyleText={buildCardStyleText({ customCss: draftRenderBase.customCss || '', pageCss: '' })}
                                     onArtboardReady={el => { artboardRefs.current[index] = el }}
                                   />
                                   {isSelected && inspector?.rect ? (
@@ -5477,11 +5681,19 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
       ) : null}
 
       {lightboxMounted && activeLightbox !== null && lightboxCard && lightboxPayload ? (() => {
-        const lbDeckStyle = XHS_DECK_STYLES.includes(lightboxPayload.deckStyle) ? lightboxPayload.deckStyle : 'tech'
-        const lbTweaks = { ...DEFAULT_XHS_TWEAKS, ...(lightboxPayload.tweaks || {}) }
+        const lbRenderOpts = buildXhsRenderOptions(lightboxPayload, {
+          index: activeLightbox,
+          total: lightboxCards.length,
+          author,
+          palette,
+        })
+        const lbDeckStyle = XHS_DECK_STYLES.includes(lbRenderOpts.deckStyle) ? lbRenderOpts.deckStyle : 'tech'
+        const lbTweaks = lbRenderOpts.tweaks
+        const lbIsPersonal = lbRenderOpts.mode === 'personal' || Boolean(lbRenderOpts.templateSnapshot)
+        const lbFinalOpts = { ...lbRenderOpts, deckStyle: lbDeckStyle }
         const lbThemeVars = activeLightboxRun?.id === activeRunId
           ? themeVars
-          : resolveXhsThemeVars({ deckStyle: lbDeckStyle, palette, tweaks: lbTweaks })
+          : resolveXhsThemeVars({ deckStyle: lbDeckStyle, palette, tweaks: lbTweaks, templateSnapshot: lbRenderOpts.templateSnapshot })
         const lbRunOrder = runOrderMap.get(activeLightboxRun?.id) ?? 1
         const lbIsActive = activeLightboxRun?.id === activeRunId
         const multiple = lightboxRuns.length > 1
@@ -5551,42 +5763,24 @@ function XhsPanel({ article, brand, newspic, pending, onGenerate, onDelete }) {
                     >
                       <div className="ws-cd-scale-layer" style={{ transform: `scale(${frame.zoom})` }}>
                         <XhsArtboardShadow visualMatch={lightboxCard?.visualMatch}
-                          html={ensureCardHtml(lightboxCard, {
-                            index: activeLightbox,
-                            total: lightboxCards.length,
-                            author,
-                            palette,
-                            deckStyle: lbDeckStyle,
-                            tweaks: lbTweaks,
-                            designPrompt: lightboxPayload.designPrompt || '',
-                            artDirection: lightboxPayload.artDirection || null,
-                          })}
-                          fallbackHtml={lightboxCard?.html ? synthesizeCardHtml(lightboxCard, {
-                            index: activeLightbox,
-                            total: lightboxCards.length,
-                            author,
-                            palette,
-                            deckStyle: lbDeckStyle,
-                            tweaks: lbTweaks,
-                            designPrompt: lightboxPayload.designPrompt || '',
-                            artDirection: lightboxPayload.artDirection || null,
-                          }) : ''}
+                          html={ensureCardHtml(lightboxCard, lbFinalOpts)}
+                          fallbackHtml={lightboxCard?.html ? synthesizeCardHtml(lightboxCard, lbFinalOpts) : ''}
                           decorSvg={renderCardAmbientDecor({
                             preset: lbTweaks.decor || 'auto',
                             scope: lbTweaks.decorScope || 'smart',
                             cardKind: lightboxCard.kind,
                             deckStyle: lbDeckStyle,
-                            designPrompt: lightboxPayload.designPrompt || '',
-                            artDirection: lightboxPayload.artDirection || null,
+                            designPrompt: lbIsPersonal ? '' : (lbFinalOpts.designPrompt || ''),
+                            artDirection: lbFinalOpts.artDirection || null,
                           })}
-                          className={resolveArtboardClassName(lightboxCard, lightboxPayload)}
+                          className={resolveArtboardClassName(lightboxCard, lbFinalOpts)}
                           themeVars={lbThemeVars}
                           styleText={buildCardStyleText({
-                            customCss: lightboxPayload.customCss || '',
+                            customCss: lbFinalOpts.customCss || '',
                             pageCss: lightboxCard.pageCss || '',
                           })}
                           fallbackStyleText={buildCardStyleText({
-                            customCss: lightboxPayload.customCss || '',
+                            customCss: lbFinalOpts.customCss || '',
                             pageCss: '',
                           })}
                         />
@@ -5687,14 +5881,53 @@ export function DeriveView({ article, brand, newspic }) {
   const [confirmState, setConfirmState] = React.useState(null)
   const { mounted: confirmMounted, closing: confirmClosing, value: activeConfirm } = usePresenceValue(confirmState)
 
-  const runGenerate = async (platform, variant, confirmOverwrite, designPrompt = '', referenceImages = [], runId = '') => {
-    const res = await generateDerivative({ id: article.id, platform, variant, designPrompt, referenceImages, confirmOverwrite, runId })
+  const runGenerate = async (platform, variant, confirmOverwrite, {
+    designPrompt = '',
+    referenceImages = [],
+    runId = '',
+    mode = null,
+    templateId = '',
+    templateRevision = null,
+  } = {}) => {
+    const res = await generateDerivative({
+      id: article.id,
+      platform,
+      variant,
+      mode,
+      templateId,
+      templateRevision,
+      designPrompt,
+      referenceImages,
+      confirmOverwrite,
+      runId,
+    })
     if (res.needsConfirm) {
-      setConfirmState({ type: 'generate', platform, variant, designPrompt, referenceImages, runId, reason: 'edited' })
+      setConfirmState({
+        type: 'generate',
+        platform,
+        variant,
+        mode,
+        templateId,
+        templateRevision,
+        designPrompt,
+        referenceImages,
+        runId,
+        reason: 'edited',
+      })
     }
   }
 
-  const handleGenerate = async (platform, variant, { dirty = false, record = null, draft = null, runId = '', designPrompt = '', referenceImages = [] } = {}) => {
+  const handleGenerate = async (platform, variant, {
+    dirty = false,
+    record = null,
+    draft = null,
+    runId = '',
+    mode = null,
+    templateId = '',
+    templateRevision = null,
+    designPrompt = '',
+    referenceImages = [],
+  } = {}) => {
     if (platform === 'xhs') {
       const promptLen = charCount(designPrompt)
       if (promptLen > DERIVE_LIMITS.xhs.designPrompt) {
@@ -5708,6 +5941,9 @@ export function DeriveView({ article, brand, newspic }) {
         type: 'generate',
         platform,
         variant,
+        mode,
+        templateId,
+        templateRevision,
         designPrompt,
         referenceImages,
         draft,
@@ -5717,7 +5953,7 @@ export function DeriveView({ article, brand, newspic }) {
       })
       return
     }
-    await runGenerate(platform, variant, false, designPrompt, referenceImages, runId)
+    await runGenerate(platform, variant, false, { designPrompt, referenceImages, runId, mode, templateId, templateRevision })
   }
 
   const handleDelete = async (platform, { dirty = false, record = null } = {}) => {
@@ -5746,7 +5982,14 @@ export function DeriveView({ article, brand, newspic }) {
       })
       if (!saved) return
     }
-    await runGenerate(current.platform, current.variant, true, current.designPrompt || '', current.referenceImages || [], current.runId || '')
+    await runGenerate(current.platform, current.variant, true, {
+      designPrompt: current.designPrompt || '',
+      referenceImages: current.referenceImages || [],
+      runId: current.runId || '',
+      mode: current.mode ?? null,
+      templateId: current.templateId || '',
+      templateRevision: current.templateRevision ?? null,
+    })
   }
 
   return (

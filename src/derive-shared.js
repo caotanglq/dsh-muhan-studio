@@ -1,4 +1,5 @@
 import { contentFingerprint } from './content-fingerprint.js'
+import { normalizePersonalTemplateSnapshot } from './xhs-template-shared.js'
 import { normalizeVisualMatch } from './xhs-visual-match.js'
 export const DERIVE_PLATFORMS = ['thread', 'xhs']
 export const THREAD_VARIANTS = ['jike', 'x']
@@ -37,6 +38,8 @@ export const DERIVE_LIMITS = {
     sharedReferenceImages: 1,
     maxRuns: 12,
     maxCompareRuns: 4,
+    personalTemplateSpecBytes: 65536,
+    personalTemplateSnapshotBytes: 16384,
     cover: { lines: [0, 2], lineChars: 28 },
     compare: { lines: [2, 6], lineChars: 34 },
     steps: { lines: [3, 4], lineChars: 30 },
@@ -103,6 +106,51 @@ const SVG_CANONICAL_ATTRS = {
 const SAFE_SVG_ID_RE = /^[a-zA-Z_][a-zA-Z0-9_:-]{0,63}$/
 const SAFE_SVG_LOCAL_URL_RE = /^url\(\s*['"]?#[a-zA-Z_][a-zA-Z0-9_:-]{0,63}['"]?\s*\)$/i
 const DANGEROUS_STYLE_URL_RE = /url\s*\(\s*(?!['"]?#[a-zA-Z_][a-zA-Z0-9_:-]{0,63}['"]?\s*\))/i
+
+const SVG_STRICT_ATTR_PATTERNS = {
+  viewbox: /^\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[\s,]+[-+]?(?:\d+\.?\d*|\.\d+)){3}\s*$/,
+  preserveaspectratio: /^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max)(?:\s+(?:meet|slice))?)$/,
+  width: /^(?:auto|(?:\d+\.?\d*|\.\d+)(?:px|%)?)$/i,
+  height: /^(?:auto|(?:\d+\.?\d*|\.\d+)(?:px|%)?)$/i,
+  r: /^(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  rx: /^(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  ry: /^(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  fr: /^(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  'stroke-width': /^(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  x: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  y: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  x1: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  y1: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  x2: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  y2: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  cx: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  cy: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  fx: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  fy: /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  'stroke-dashoffset': /^[-+]?(?:\d+\.?\d*|\.\d+)(?:px|%)?$/,
+  opacity: /^(?:\d+\.?\d*|\.\d+)%?$/,
+  'fill-opacity': /^(?:\d+\.?\d*|\.\d+)%?$/,
+  'stroke-opacity': /^(?:\d+\.?\d*|\.\d+)%?$/,
+  'stop-opacity': /^(?:\d+\.?\d*|\.\d+)%?$/,
+  offset: /^(?:\d+\.?\d*|\.\d+)%?$/,
+  'stroke-miterlimit': /^(?:\d+\.?\d*|\.\d+)$/,
+  'stroke-dasharray': /^(?:none|(?:\d+\.?\d*|\.\d+)(?:px|%)?(?:[\s,]+(?:\d+\.?\d*|\.\d+)(?:px|%)?)*)$/,
+  'stroke-linecap': /^(?:butt|round|square)$/,
+  'stroke-linejoin': /^(?:miter|round|bevel|miter-clip|arcs)$/,
+  'fill-rule': /^(?:nonzero|evenodd)$/,
+  'clip-rule': /^(?:nonzero|evenodd)$/,
+  patternunits: /^(?:userSpaceOnUse|objectBoundingBox)$/,
+  patterncontentunits: /^(?:userSpaceOnUse|objectBoundingBox)$/,
+  gradientunits: /^(?:userSpaceOnUse|objectBoundingBox)$/,
+  clippathunits: /^(?:userSpaceOnUse|objectBoundingBox)$/,
+  maskunits: /^(?:userSpaceOnUse|objectBoundingBox)$/,
+  spreadmethod: /^(?:pad|reflect|repeat)$/,
+  points: /^\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[\s,]+[-+]?(?:\d+\.?\d*|\.\d+)){3,}\s*$/,
+  d: /^[MmLlHhVvCcSsQqTtAaZz0-9eE+.,\s-]+$/,
+  transform: /^\s*(?:(?:translate|scale|rotate|skewX|skewY|matrix)\(\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[\s,]+[-+]?(?:\d+\.?\d*|\.\d+)){0,5}\s*\)\s*)+$/,
+  patterntransform: /^\s*(?:(?:translate|scale|rotate|skewX|skewY|matrix)\(\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[\s,]+[-+]?(?:\d+\.?\d*|\.\d+)){0,5}\s*\)\s*)+$/,
+  gradienttransform: /^\s*(?:(?:translate|scale|rotate|skewX|skewY|matrix)\(\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[\s,]+[-+]?(?:\d+\.?\d*|\.\d+)){0,5}\s*\)\s*)+$/,
+}
 
 const ALLOWED_SEMANTIC_COLORS = new Set([
   '#15803D', '#16A34A', '#E5F7ED', '#E6F7EE', '#27C93F', '#DCFCE7',
@@ -222,6 +270,24 @@ export function sanitizeCardImageUrl(url) {
   return ''
 }
 
+const CSS_STRUCTURAL_CODEPOINTS = new Set([0x3b, 0x7b, 0x7d, 0x3c, 0x3e])
+
+export function decodeCssEscapes(input) {
+  if (typeof input !== 'string' || !input.includes('\\')) return String(input ?? '')
+  return input
+    .replace(/\\\r?\n/g, '')
+    .replace(/\\([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|\\([^\r\n\f0-9a-fA-F])/g, (_, hex, ch) => {
+      if (ch !== undefined) {
+        return /[;{}<>]/.test(ch) ? '\ufffd' : ch
+      }
+      const cp = Number.parseInt(hex, 16)
+      if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) || CSS_STRUCTURAL_CODEPOINTS.has(cp)) {
+        return '\ufffd'
+      }
+      return String.fromCodePoint(cp)
+    })
+}
+
 export function sanitizeInlineStyle(rawStyle) {
   if (typeof rawStyle !== 'string' || !rawStyle.trim()) return ''
   const dangerous = /(?:image-set\s*\(|expression\s*\(|javascript\s*:|vbscript\s*:|-moz-binding|behavior\s*:|@import|<\/style|<script|data:text\/html)/i
@@ -230,9 +296,10 @@ export function sanitizeInlineStyle(rawStyle) {
   for (const part of parts) {
     const idx = part.indexOf(':')
     if (idx === -1) continue
-    const prop = part.slice(0, idx).trim()
-    let val = part.slice(idx + 1).trim()
+    const prop = decodeCssEscapes(part.slice(0, idx)).trim()
+    let val = decodeCssEscapes(part.slice(idx + 1)).trim()
     if (!prop || !val) continue
+    if (/[\ufffd;{}<>]/.test(prop) || /[\ufffd;{}<>]/.test(val)) continue
     if (!/^(?:--[a-z0-9-]+|[a-z-]+)$/i.test(prop)) continue
     if (dangerous.test(prop) || dangerous.test(val) || DANGEROUS_STYLE_URL_RE.test(val)) continue
     if (prop.toLowerCase() === 'position' && /^fixed\b/i.test(val)) {
@@ -243,13 +310,43 @@ export function sanitizeInlineStyle(rawStyle) {
   return kept.join(';')
 }
 
+export function splitTopLevelCommas(input) {
+  const str = String(input ?? '')
+  const out = []
+  let depth = 0
+  let quote = ''
+  let start = 0
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i]
+    if (quote) {
+      if (ch === '\\') i += 1
+      else if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '(' || ch === '[') {
+      depth += 1
+    } else if (ch === ')' || ch === ']') {
+      if (depth > 0) depth -= 1
+    } else if (ch === ',' && depth === 0) {
+      out.push(str.slice(start, i))
+      start = i + 1
+    }
+  }
+  out.push(str.slice(start))
+  return out
+}
+
 export function sanitizeXhsCss(rawCss, { scope = '.xhs-artboard', maxChars = DERIVE_LIMITS.xhs.customCss } = {}) {
   if (typeof rawCss !== 'string' || !rawCss.trim()) return ''
-  let s = rawCss
-    .replace(/\u0000/g, '')
-    .replace(/<\/?style\b[^>]*>/gi, '')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
+  let s = decodeCssEscapes(
+    rawCss
+      .replace(/\u0000/g, '')
+      .replace(/<\/?style\b[^>]*>/gi, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/<!--[\s\S]*?-->/g, ''),
+  )
     // 剥离带语句的 at-rules（@import / @charset / @namespace）
     .replace(/@(?:import|charset|namespace)\b[^;]*;?/gi, '')
     // 剥离带块的危险/外部 at-rules（@font-face / @keyframes / @media / @supports 等）
@@ -268,7 +365,7 @@ export function sanitizeXhsCss(rawCss, { scope = '.xhs-artboard', maxChars = DER
     if (!cleanDecls) continue
 
     const scopedList = []
-    for (const part of rawSelectors.split(',')) {
+    for (const part of splitTopLevelCommas(rawSelectors)) {
       const sel = part.trim()
       if (!sel || sel.includes('<')) continue
       if (/^(?:html|body|:root|:host)$/i.test(sel)) {
@@ -368,7 +465,10 @@ export function sanitizeXhsCardHtml(rawHtml) {
         if (!safeStyle) continue
         cleanAttrs.push(`style="${safeStyle.replace(/"/g, '&quot;')}"`)
       } else {
-        const safeVal = String(val).replace(/[<>"]/g, '').replace(CONTROL_CHARS_GLOBAL, '')
+        const safeVal = String(val).replace(/[<>"]/g, '').replace(CONTROL_CHARS_GLOBAL, '').trim()
+        if (Object.hasOwn(SVG_STRICT_ATTR_PATTERNS, lowerAttr) && !SVG_STRICT_ATTR_PATTERNS[lowerAttr].test(safeVal)) {
+          continue
+        }
         const emitName = SVG_CANONICAL_ATTRS[lowerAttr] || lowerAttr
         cleanAttrs.push(`${emitName}="${safeVal}"`)
       }
@@ -397,9 +497,40 @@ export function sanitizeXhsCardHtml(rawHtml) {
   return s.trim()
 }
 
-export function findHardcodedBrandColors(text) {
+function canonicalHex6(value) {
+  if (typeof value !== 'string') return ''
+  const m = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(value.trim())
+  if (!m) return ''
+  const raw = m[1].toUpperCase()
+  if (raw.length === 3) return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`
+  return `#${raw.slice(0, 6)}`
+}
+
+function collectAllowedPaletteHexes(options) {
+  if (!options) return null
+  const set = new Set()
+  const add = val => {
+    const hex = canonicalHex6(val)
+    if (hex) set.add(hex)
+  }
+  if (Array.isArray(options) || options instanceof Set) {
+    for (const item of options) add(item)
+  } else if (typeof options === 'object') {
+    for (const item of options.allowedColors ?? []) add(item)
+    if (options.palette && typeof options.palette === 'object') {
+      for (const val of Object.values(options.palette)) add(val)
+    }
+    if (options.tweaks && typeof options.tweaks === 'object') {
+      for (const key of ['accent', 'accent2', 'surface', 'cardBg', 'ink']) add(options.tweaks[key])
+    }
+  }
+  return set.size ? set : null
+}
+
+export function findHardcodedBrandColors(text, options = null) {
   if (typeof text !== 'string' || !text) return []
   const cleaned = text.replace(DATA_IMAGE_URI_RE, '').replace(/\bsrc\s*=\s*"[^"]*"/gi, '')
+  const extraAllowed = collectAllowedPaletteHexes(options)
   const found = new Set()
   const re = /#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/g
   let m
@@ -407,7 +538,7 @@ export function findHardcodedBrandColors(text) {
     let hex = m[1].toUpperCase()
     if (hex.length === 3) hex = `${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`
     const full = `#${hex}`
-    if (ALLOWED_SEMANTIC_COLORS.has(full)) continue
+    if (ALLOWED_SEMANTIC_COLORS.has(full) || extraAllowed?.has(full)) continue
     const r = Number.parseInt(hex.slice(0, 2), 16)
     const g = Number.parseInt(hex.slice(2, 4), 16)
     const b = Number.parseInt(hex.slice(4, 6), 16)
@@ -829,10 +960,13 @@ export function normalizeXhsTweaks(rawTweaks) {
       out.preset = mapped
     }
   }
-  for (const key of ['accent', 'surface', 'cardBg', 'ink']) {
+  for (const key of ['accent', 'accent2', 'surface', 'cardBg', 'ink']) {
     if (typeof rawTweaks[key] === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(rawTweaks[key].trim())) {
       out[key] = rawTweaks[key].trim()
     }
+  }
+  if (typeof rawTweaks.endMood === 'string' && ['light', 'tint', 'split', 'dark'].includes(rawTweaks.endMood)) {
+    out.endMood = rawTweaks.endMood
   }
   if (rawTweaks.smartLayout === false) out.smartLayout = false
   if (typeof rawTweaks.scale === 'number' && Number.isFinite(rawTweaks.scale)) {
@@ -1097,11 +1231,37 @@ export function enforceXhsDarkSurfaceContrast(html, css) {
   return [source, ...additions].filter(Boolean).join('\n')
 }
 
-export function normalizeXhs(raw, { blockIds = [], sourceText = '', status = 502, strictCardLength = true, referenceImageIds = [] } = {}) {
+export function normalizeXhs(raw, {
+  blockIds = [],
+  sourceText = '',
+  status = 502,
+  strictCardLength = true,
+  referenceImageIds = [],
+  mode = null,
+  trustedTemplateSnapshot = null,
+  allowArchivedSnapshot = false,
+} = {}) {
   if (!raw || typeof raw !== 'object') {
     throw fail('小红书格式无效，必须是 JSON 对象。', status)
   }
   const limits = DERIVE_LIMITS.xhs
+
+  // mode 只取宿主传入值，绝不采信模型输出里的 raw.mode
+  const explicitMode = ['auto', 'kit', 'personal'].includes(mode) ? mode : null
+
+  let verifiedSnapshot = null
+  if (explicitMode !== 'kit') {
+    const candidateSnap = trustedTemplateSnapshot ?? (allowArchivedSnapshot ? raw.templateSnapshot : null)
+    if (candidateSnap) {
+      verifiedSnapshot = normalizePersonalTemplateSnapshot(candidateSnap)
+    }
+  }
+  const allowedPaletteColors = verifiedSnapshot
+    ? Object.values({
+      ...(verifiedSnapshot.spec?.palette || {}),
+      ...(verifiedSnapshot.spec?.tweaks || {}),
+    }).filter(v => typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v))
+    : []
 
   if (typeof raw.title !== 'string') throw fail('小红书缺少标题（title）。', status)
   if (typeof raw.body !== 'string') throw fail('小红书缺少正文（body）。', status)
@@ -1342,7 +1502,7 @@ export function normalizeXhs(raw, { blockIds = [], sourceText = '', status = 502
     cards.push(card)
 
     if (html || pageCss) {
-      const hardcoded = findHardcodedBrandColors(`${html}\n${pageCss}`)
+      const hardcoded = findHardcodedBrandColors(`${html}\n${pageCss}`, { allowedColors: allowedPaletteColors })
       if (hardcoded.length) {
         warnings.push(`第 ${page} 页包含硬编码主色（${hardcoded.slice(0, 3).join('、')}），切换配色主题时可能不联动`)
       }
@@ -1403,13 +1563,20 @@ export function normalizeXhs(raw, { blockIds = [], sourceText = '', status = 502
   const middleWithHtml = middleCards.filter(x => Boolean(x.card.html))
   const allSameAlpineKind = middleWithHtml.length > 0 && middleWithHtml.every(({ card }) =>
     card.kind === middleWithHtml[0].card.kind && /\bap-layout\b/.test(card.html))
+  const isPersonalVerified = Boolean(verifiedSnapshot)
   if (middleWithHtml.length >= 2) {
     let hasAdjDup = false
     for (let i = 1; i < middleWithHtml.length; i++) {
       const previous = middleWithHtml[i - 1].card
       const current = middleWithHtml[i].card
       if (previous.kind === current.kind && [previous, current].every(card => /\bap-layout\b/.test(card.html))) continue
-      if (computeDomTopologySignature(middleWithHtml[i - 1].card.html) === computeDomTopologySignature(middleWithHtml[i].card.html)) {
+      const prevSig = computeDomTopologySignature(previous.html)
+      const currSig = computeDomTopologySignature(current.html)
+      if (prevSig === currSig) {
+        if (exemptTemplateRepeat({
+          personal: isPersonalVerified,
+          intentional: isIntentionalTemplateRepeat({ card: current, prevCard: previous, templateSnapshot: verifiedSnapshot, sig: currSig }),
+        })) continue
         hasAdjDup = true
         warnings.push(`第 ${middleWithHtml[i - 1].page} 页与第 ${middleWithHtml[i].page} 页排版结构雷同，可点「重设计此页」换一种版式`)
       }
@@ -1417,19 +1584,47 @@ export function normalizeXhs(raw, { blockIds = [], sourceText = '', status = 502
     if (!hasAdjDup && !allSameAlpineKind && middleWithHtml.length >= 3) {
       const uniqueSigs = new Set(middleWithHtml.map(x => computeDomTopologySignature(x.card.html)))
       if (uniqueSigs.size < 2) {
-        warnings.push('中间页排版拓扑较为单一，可对单页点击「重设计此页」增加层次')
+        const allExempt = isPersonalVerified && middleWithHtml.every((x, idx) => exemptTemplateRepeat({
+          personal: true,
+          intentional: isIntentionalTemplateRepeat({
+            card: x.card,
+            prevCard: middleWithHtml[idx === 0 ? 1 : idx - 1].card,
+            templateSnapshot: verifiedSnapshot,
+            sig: computeDomTopologySignature(x.card.html),
+          }),
+        }))
+        if (!allExempt) {
+          warnings.push('中间页排版拓扑较为单一，可对单页点击「重设计此页」增加层次')
+        }
       }
     }
   } else {
     const middleKinds = middleCards.map(x => x.card.kind)
     if (middleKinds.length >= 3 && new Set(middleKinds).size === 1) {
-      warnings.push('卡片版式较为单一，可在右侧切换不同卡型')
+      const allExempt = isPersonalVerified && middleCards.every((x, idx) => exemptTemplateRepeat({
+        personal: true,
+        intentional: isIntentionalTemplateRepeat({
+          card: x.card,
+          prevCard: middleCards[idx === 0 ? 1 : idx - 1].card,
+          templateSnapshot: verifiedSnapshot,
+        }),
+      }))
+      if (!allExempt) {
+        warnings.push('卡片版式较为单一，可在右侧切换不同卡型')
+      }
     }
   }
 
   const deckStyle = XHS_DECK_STYLES.includes(raw.deckStyle) ? raw.deckStyle : 'tech'
   const tweaks = normalizeXhsTweaks(raw.tweaks)
   const out = { deckStyle, title, body, tags, cards, warnings }
+  const resolvedMode = explicitMode || (verifiedSnapshot ? 'personal' : null)
+  if (resolvedMode) out.mode = resolvedMode
+  if (verifiedSnapshot) out.templateSnapshot = verifiedSnapshot
+  if (verifiedSnapshot && Array.isArray(raw.templateOverrides)) {
+    const cleanOverrides = [...new Set(raw.templateOverrides.filter(k => typeof k === 'string' && /^[a-z0-9_]{1,24}$/i.test(k)))]
+    if (cleanOverrides.length) out.templateOverrides = cleanOverrides
+  }
   if (tweaks) out.tweaks = tweaks
   if (customCss) out.customCss = customCss
   if (designPrompt) out.designPrompt = designPrompt
@@ -1462,6 +1657,69 @@ export function normalizeXhs(raw, { blockIds = [], sourceText = '', status = 502
   })
   if (referencePlan) out.referencePlan = referencePlan
   return out
+}
+
+function resolveVerifiedTemplateSnapshot(templateSnapshot) {
+  if (!templateSnapshot || typeof templateSnapshot !== 'object') return null
+  try {
+    return normalizePersonalTemplateSnapshot(templateSnapshot)
+  } catch {
+    return null
+  }
+}
+
+function templateRoleForCardKind(kind) {
+  if (kind === 'cover' || kind === 'quote' || kind === 'end') return kind
+  return 'interior'
+}
+
+export function exemptTemplateRepeat(pair) {
+  return Boolean(pair?.personal && pair?.intentional)
+}
+
+export function decideTemplateRepeatRepair({ personal, adjacent, sameTopology, sameFocus, alternatives = [] } = {}) {
+  if (!personal) return 'legacy'
+  return adjacent && sameTopology && sameFocus === true
+    ? (Array.isArray(alternatives) && alternatives.length ? alternatives[0] : null)
+    : null
+}
+
+export function isIntentionalTemplateRepeat({ card = null, prevCard = null, templateSnapshot = null, sig = '' } = {}) {
+  const verified = resolveVerifiedTemplateSnapshot(templateSnapshot)
+  if (!verified?.spec) return false
+  const spec = verified.spec
+  const role = card ? templateRoleForCardKind(card.kind) : 'interior'
+  const effectiveSig = typeof sig === 'string' && sig.trim()
+    ? sig.trim()
+    : (card?.html ? computeDomTopologySignature(card.html) : '')
+
+  if (effectiveSig) {
+    const exemplars = Array.isArray(spec.exemplars) ? spec.exemplars : []
+    for (const ex of exemplars) {
+      if (!ex || (ex.role && ex.role !== role)) continue
+      if (ex.topology && ex.topology === effectiveSig) return true
+      if (ex.skeletonHtml && computeDomTopologySignature(ex.skeletonHtml) === effectiveSig) return true
+    }
+    const layouts = Array.isArray(spec.layouts) ? spec.layouts : []
+    for (const layout of layouts) {
+      if (!layout || (layout.role && layout.role !== role)) continue
+      if (layout.topology && layout.topology === effectiveSig) return true
+    }
+  }
+
+  if (card && prevCard) {
+    const prevRole = templateRoleForCardKind(prevCard.kind)
+    const pattern = typeof card.layoutArchetype === 'string' ? card.layoutArchetype.trim() : ''
+    const prevPattern = typeof prevCard.layoutArchetype === 'string' ? prevCard.layoutArchetype.trim() : ''
+    if (role === prevRole && pattern && pattern === prevPattern) {
+      const layouts = Array.isArray(spec.layouts) ? spec.layouts : []
+      if (layouts.some(layout => layout && layout.role === role && layout.pattern === pattern)) {
+        return true
+      }
+    }
+  }
+
+  return false
 }
 
 function cleanOptionalCardField({ value, page, label, softLimit, strictCardLength, errors, warnings }) {

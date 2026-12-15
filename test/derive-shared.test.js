@@ -10,8 +10,11 @@ import {
   cardContentVersion,
   charCount,
   computeDomTopologySignature,
+  decideTemplateRepeatRepair,
   enforceXhsDarkSurfaceContrast,
+  exemptTemplateRepeat,
   findHardcodedBrandColors,
+  isIntentionalTemplateRepeat,
   measureXhsPromptPaste,
   normalizeThread,
   normalizeXhs,
@@ -630,6 +633,10 @@ body { display: none; }
 
 test('卡片组件直接子元素的字号规则在清洗后仍然生效', () => {
   assert.match(sanitizeXhsCss('.panel > p { font-size: 30px }'), /\.xhs-artboard \.panel > p \{ font-size:30px;/)
+  assert.match(
+    sanitizeXhsCss('.panel:where(.a, .b), :not(h1, h2) { margin: 8px }'),
+    /\.xhs-artboard \.panel:where\(\.a, \.b\), \.xhs-artboard :not\(h1, h2\) \{ margin:8px; \}/,
+  )
 })
 
 test('数字核对忽略实际页码，保留日期、比例和其他数字', () => {
@@ -764,4 +771,118 @@ test('sanitizeXhsCardHtml 保留安全的 SVG pattern / clipPath / mask / gradie
   assert.ok(cleaned.includes('style="clip-path:url(#hero-clip)"'))
   assert.ok(!cleaned.includes('evil.example'))
   assert.ok(!cleaned.includes('javascript:'))
+})
+
+test('findHardcodedBrandColors 仅豁免本次有效模板色板，其他未授权硬编码色仍需告警', () => {
+  const sample = 'fill="#127C64" stroke="#c84b36" background:#F6FAF8; color:#10231F; border-color:#2563EB;'
+  const warnings = findHardcodedBrandColors(sample, {
+    palette: { paper: '#F6FAF8', ink: '#10231F', primary: '#127C64', accent: '#C84B36' },
+  })
+  assert.deepEqual(warnings, ['#2563EB'])
+})
+
+test('Task 16: exemptTemplateRepeat / decideTemplateRepeatRepair / normalizeXhs 统一判定个人模板有意重复', () => {
+  const repeat = { personal: true, intentional: true, adjacent: true, sameTopology: true, sameFocus: true, alternatives: ['B'] }
+  assert.equal(decideTemplateRepeatRepair(repeat), 'B')
+  assert.equal(decideTemplateRepeatRepair({ ...repeat, sameTopology: false }), null)
+  assert.equal(decideTemplateRepeatRepair({ ...repeat, sameFocus: undefined }), null)
+  assert.equal(decideTemplateRepeatRepair({ ...repeat, alternatives: [] }), null)
+  assert.equal(decideTemplateRepeatRepair({ ...repeat, personal: false }), 'legacy')
+  assert.equal(exemptTemplateRepeat(repeat), true)
+  assert.equal(exemptTemplateRepeat({ ...repeat, intentional: false }), false)
+
+  const snapshot = {
+    id: 'xpt_8f43ab12',
+    name: '青绿山水',
+    revision: 2,
+    spec: {
+      deckStyle: 'editorial',
+      palette: { paper: '#F6FAF8', ink: '#10231F', primary: '#127C64', accent: '#C84B36' },
+      type: { title: { size: 64, weight: 700 }, body: { size: 30, weight: 400 } },
+      layouts: [
+        { role: 'interior', pattern: 'steps-river', regions: [{ slot: 'title', box: [0.06, 0.1, 0.88, 0.2] }] },
+      ],
+      exemplars: [
+        { role: 'interior', pattern: 'steps-river', skeletonHtml: '<header><span>{{badge}}</span></header><main><h1>{{heading}}</h1><ol><li>{{item}}</li></ol></main>' },
+      ],
+    },
+  }
+  const matchedHtml = '<header><span>栏目</span></header><main><h1>标题</h1><ol><li>条目</li></ol></main>'
+  const unmatchedHtml = '<section><div><h2>随意表格</h2><table><tr><td>单元格</td></tr></table></div></section>'
+  const longBody = '这是一段超过一百个字符的小红书正文内容，用于验证个人模板在 normalizeXhs 中对有意复用模板拓扑的豁免以及对未命中拓扑与自由稿的严格检查。'.repeat(2)
+
+  // 仅凭相同 kind 不能豁免（无 HTML 且未明确命中模板 layout pattern）
+  assert.equal(
+    isIntentionalTemplateRepeat({
+      card: { kind: 'list', layoutArchetype: 'random-layout' },
+      prevCard: { kind: 'list', layoutArchetype: 'random-layout' },
+      templateSnapshot: snapshot,
+      sig: '',
+    }),
+    false,
+  )
+
+  // 1. 个人模板命中样板拓扑：不报相邻雷同与拓扑单一
+  const personalOk = normalizeXhs({
+    deckStyle: 'editorial',
+    title: '个人模板有意重复',
+    body: longBody,
+    tags: ['测试', '个人模板', '排版'],
+    cards: [
+      { kind: 'cover', heading: '封面', lines: ['看点'], html: '<main><h1>封面</h1></main>' },
+      { kind: 'steps', layoutArchetype: 'steps-river', heading: '步骤一', lines: ['一', '二', '三'], html: matchedHtml },
+      { kind: 'steps', layoutArchetype: 'steps-river', heading: '步骤二', lines: ['一', '二', '三'], html: matchedHtml },
+      { kind: 'list', layoutArchetype: 'steps-river', heading: '要点', lines: ['甲', '乙'], html: matchedHtml },
+      { kind: 'end', heading: '结尾', lines: ['互动'], html: '<main><h2>结尾</h2></main>' },
+    ],
+  }, { mode: 'personal', trustedTemplateSnapshot: snapshot, strictCardLength: false })
+  assert.equal(personalOk.warnings.some(w => /雷同|拓扑较为单一/.test(w)), false)
+
+  // 2. 个人模板但未命中样板且未命中模板 layout pattern 的异常重复：仍报雷同
+  const personalUnmatched = normalizeXhs({
+    deckStyle: 'editorial',
+    title: '个人模板异常重复',
+    body: longBody,
+    tags: ['测试', '个人模板', '排版'],
+    cards: [
+      { kind: 'cover', heading: '封面', lines: ['看点'], html: '<main><h1>封面</h1></main>' },
+      { kind: 'list', layoutArchetype: 'other-a', heading: '内页一', lines: ['一', '二'], html: unmatchedHtml },
+      { kind: 'list', layoutArchetype: 'other-b', heading: '内页二', lines: ['三', '四'], html: unmatchedHtml },
+      { kind: 'list', layoutArchetype: 'other-c', heading: '内页三', lines: ['五', '六'], html: unmatchedHtml },
+      { kind: 'end', heading: '结尾', lines: ['互动'], html: '<main><h2>结尾</h2></main>' },
+    ],
+  }, { mode: 'personal', trustedTemplateSnapshot: snapshot, strictCardLength: false })
+  assert.equal(personalUnmatched.warnings.some(w => /雷同/.test(w)), true)
+
+  // 3. 普通自由稿同拓扑重复：照旧报雷同
+  const freeDup = normalizeXhs({
+    deckStyle: 'editorial',
+    title: '自由稿重复',
+    body: longBody,
+    tags: ['测试', '自由稿', '排版'],
+    cards: [
+      { kind: 'cover', heading: '封面', lines: ['看点'], html: '<main><h1>封面</h1></main>' },
+      { kind: 'steps', layoutArchetype: 'steps-river', heading: '步骤一', lines: ['一', '二', '三'], html: matchedHtml },
+      { kind: 'steps', layoutArchetype: 'steps-river', heading: '步骤二', lines: ['一', '二', '三'], html: matchedHtml },
+      { kind: 'list', layoutArchetype: 'steps-river', heading: '要点', lines: ['甲', '乙'], html: matchedHtml },
+      { kind: 'end', heading: '结尾', lines: ['互动'], html: '<main><h2>结尾</h2></main>' },
+    ],
+  }, { strictCardLength: false })
+  assert.equal(freeDup.warnings.some(w => /雷同/.test(w)), true)
+
+  // 4. 无 HTML 仅相同 kind（未命中模板 pattern）：不豁免，仍提示版式单一
+  const noHtmlSameKind = normalizeXhs({
+    deckStyle: 'editorial',
+    title: '无HTML同kind',
+    body: longBody,
+    tags: ['测试', '无HTML', '排版'],
+    cards: [
+      { kind: 'cover', heading: '封面', lines: ['看点'] },
+      { kind: 'list', heading: '内页一', lines: ['一', '二'] },
+      { kind: 'list', heading: '内页二', lines: ['三', '四'] },
+      { kind: 'list', heading: '内页三', lines: ['五', '六'] },
+      { kind: 'end', heading: '结尾', lines: ['互动'] },
+    ],
+  }, { mode: 'personal', trustedTemplateSnapshot: snapshot, strictCardLength: false })
+  assert.equal(noHtmlSameKind.warnings.some(w => /版式较为单一/.test(w)), true)
 })

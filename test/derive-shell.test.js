@@ -250,7 +250,7 @@ test('final polish: 串推按钮换行、hover 不盖选中态', async () => {
 test('final polish: 文案与无障碍', async () => {
   const s = await jsx()
   assert.match(s, /result\?\.markdown && !error \? \(\s*<p className="ws-derive-foot"/)
-  assert.ok(s.includes('aria-label="设计想法（可选）"'))
+  assert.match(s, /aria-label=(?:"设计想法（可选）"|\{[^}]*'设计想法（可选）'\})/)
   assert.ok(!s.includes('正在派生…（约 30–90 秒）'))
   assert.ok(s.includes("'正在生成…'"))
   assert.ok(!s.includes('通用 Markdown'))
