@@ -13,6 +13,7 @@ import {
   replaceInsightsSection,
 } from './writing-style.js'
 import { parseWorkbook } from './xls.js'
+import { findPublicationCandidates, parseTargetRef, splitDuplicateTendencyRows, uniqueTarget } from './newspic-insights.js'
 
 const MIN_SAMPLE = 3
 export const INSIGHTS_EMPTY = { v: 1, tendency: null, growth: null, matches: {}, hooks: {}, details: [], experiments: [] }
@@ -112,7 +113,7 @@ export function parseTendency(buffer, fileName) {
       }
     }
   }
-  const articleMap = new Map()
+  const rawArticleRows = []
   const [pc, tc, cc, rc, sc] = ['发表日期', '内容标题', '传播渠道', '阅读人数', '阅读人数占比'].map(n => col(articleBlock, n))
   for (let i = headerIndex + 1; i < rows.length; i++) {
     const publishedAt = isoDate(rows[i][pc])
@@ -120,13 +121,15 @@ export function parseTendency(buffer, fileName) {
     const channel = String(rows[i][cc] ?? '').trim()
     const reads = num(rows[i][rc])
     if (!publishedAt || !title || reads == null) continue
-    const key = `${publishedAt}|${title}`
-    if (!articleMap.has(key)) articleMap.set(key, { key, title, publishedAt, reads: null, share: null, channels: {} })
-    const entry = articleMap.get(key)
-    if (channel === '全部') { entry.reads = reads; entry.share = num(rows[i][sc]); entry.hasTotal = true }
-    else entry.channels[channel] = reads
+    rawArticleRows.push({
+      publishedAt,
+      title,
+      channel,
+      reads,
+      share: channel === '全部' ? num(rows[i][sc]) : null,
+    })
   }
-  const articles = [...articleMap.values()].map(a => ({ ...a, hasTotal: Boolean(a.hasTotal), reads: a.reads ?? Object.values(a.channels).reduce((s, n) => s + n, 0) }))
+  const articles = splitDuplicateTendencyRows(rawArticleRows)
   const daily = [...dailyMap.values()].sort((a, b) => a.date.localeCompare(b.date))
   const m = windowFromText(rows, /数据趋势概况[（(](\d{4}[.\-]\d{1,2}[.\-]\d{1,2})\s*[-至]\s*(\d{4}[.\-]\d{1,2}[.\-]\d{1,2})[）)]/)
   const window = m ? { from: isoDate(m[1]), to: isoDate(m[2]) } : { from: daily[0]?.date, to: daily.at(-1)?.date }
@@ -211,25 +214,53 @@ function autoMatch(exportTitle, drafts) {
   return hits.length === 1 ? hits[0].id : null // 同名多篇时不猜，留给手动
 }
 
-export function enrichRows(state, drafts) {
+export function enrichRows(state, drafts, { workPublications = [] } = {}) {
   if (!state.tendency) return []
   return state.tendency.articles.map(row => {
-    const manual = state.matches[row.key]
-    const articleId = manual !== undefined ? manual : autoMatch(row.title, drafts)
-    const draft = articleId ? drafts.find(d => d.id === articleId) : null
+    const manualRaw = state.matches[row.key]
+    const candidates = findPublicationCandidates(row, { articles: drafts, workPublications })
+    const resolvedRef = manualRaw !== undefined
+      ? parseTargetRef(manualRaw)
+      : parseTargetRef(uniqueTarget(candidates.map(c => c.ref)))
+
+    const draft = resolvedRef?.kind === 'article' ? drafts.find(d => d.id === resolvedRef.id) ?? null : null
+    const workPub = resolvedRef?.kind === 'work'
+      ? (
+        workPublications.find(p => (
+          p.workId === resolvedRef.id
+          && String(p.publishedAt || '').slice(0, 10) === row.publishedAt
+          && (!row.appId || !p.appId || p.appId === row.appId)
+        ))
+        ?? workPublications.find(p => p.workId === resolvedRef.id && String(p.publishedAt || '').slice(0, 10) === row.publishedAt)
+        ?? workPublications.find(p => p.workId === resolvedRef.id)
+        ?? null
+      )
+      : null
+    const targetType = workPub ? 'work' : (draft ? 'article' : null)
+    const articleId = draft ? draft.id : null
+    const workId = workPub ? workPub.workId : null
+
     const manualHook = state.hooks[row.key]
-    const hook = manualHook ?? draft?.hook ?? null
+    const hook = targetType === 'work' ? null : (manualHook ?? draft?.hook ?? null)
     const skin = draft?.layoutPreferences ?? null
     return {
-      ...row, articleId: draft ? articleId : null, draftTitle: draft?.title ?? null,
-      hook, hookSource: manualHook ? 'manual' : draft?.hook ? 'draft' : null,
+      ...row,
+      targetType,
+      articleId,
+      workId,
+      workRunId: workPub?.runId ?? null,
+      draftTitle: workPub?.title ?? draft?.title ?? null,
+      hook,
+      hookSource: targetType === 'work' ? null : (manualHook ? 'manual' : draft?.hook ? 'draft' : null),
       hookName: hook ? `${hook} • ${HOOKS[hook] ?? hook}` : null,
       banner: draft?.bannerStyle ?? null,
       bannerName: draft?.bannerStyle ? bannerName(draft.bannerStyle) : null,
       skin,
       skinName: skin ? `${STYLE_NAMES[skin.style] ?? skin.style} · ${THEME_NAMES[skin.theme] ?? skin.theme}` : null,
-      coverId: draft?.cover?.id ?? null, coverFormat: draft?.cover?.format ?? 'png',
-      matched: Boolean(draft),
+      coverId: draft?.cover?.id ?? null,
+      coverFormat: draft?.cover?.format ?? 'png',
+      matched: Boolean(draft || workPub),
+      ambiguousCandidates: !draft && !workPub && manualRaw === undefined && candidates.length > 1 ? candidates : [],
     }
   }).sort((a, b) => a.publishedAt.localeCompare(b.publishedAt) || b.reads - a.reads)
 }
@@ -281,8 +312,8 @@ export function buildRules(rows) {
   return rules
 }
 
-export function buildInsights(state, drafts, range = 'all') {
-  const allRows = enrichRows(state, drafts)
+export function buildInsights(state, drafts, range = 'all', { workPublications = [] } = {}) {
+  const allRows = enrichRows(state, drafts, { workPublications })
   const tendency = state.tendency
   const window = tendency?.window ?? null
   const rangeStart = !window ? null : range === '7' ? addDays(window.to, -6) : range === '30' ? addDays(window.to, -29) : window.from
@@ -304,10 +335,12 @@ export function buildInsights(state, drafts, range = 'all') {
         opening: draft?.blocks?.filter(block => block.text?.trim()).slice(0, 2).map(block => block.text.slice(0, 260)).join('\n\n') } : null }
   })
   const readsList = rows.map(r => r.reads)
+  // 已关联为贴图的记录参与阅读总览与趋势，但不混入长文专属的标题套路/横幅/正文皮肤维度对比与规则提炼
+  const articleCompareRows = rows.filter(r => r.targetType !== 'work')
   const compare = {
-    hook: compareDimension(rows, 'hook', DIMENSIONS.hook.nameOf),
-    banner: compareDimension(rows, 'banner', DIMENSIONS.banner.nameOf),
-    skin: compareDimension(rows, 'skin', DIMENSIONS.skin.nameOf),
+    hook: compareDimension(articleCompareRows, 'hook', DIMENSIONS.hook.nameOf),
+    banner: compareDimension(articleCompareRows, 'banner', DIMENSIONS.banner.nameOf),
+    skin: compareDimension(articleCompareRows, 'skin', DIMENSIONS.skin.nameOf),
   }
   const byDate = new Map()
   for (const row of rows) {
@@ -318,7 +351,7 @@ export function buildInsights(state, drafts, range = 'all') {
     from: rangeStart, to: window?.to ?? null,
     days: [...byDate.entries()].filter(([date]) => inRange(date)).map(([date, list]) => ({ date, count: list.length, avgReads: avg(list.map(r => r.reads)), titles: list.map(r => r.title) })),
   }
-  const rules = buildRules(rows)
+  const rules = buildRules(articleCompareRows)
   const savedLessons = state.lessons && typeof state.lessons === 'object' ? { ...state.lessons } : {}
   const draftIdSet = new Set(drafts.map(d => d.id))
   const draftReferences = {}
@@ -491,8 +524,8 @@ function ruleSection(rule, window) {
 
 export { extractInsightsSection, replaceInsightsSection }
 
-function resolveInsightRule(state, drafts, ruleId, range = 'all') {
-  const scope = buildInsights(state, drafts, range)
+function resolveInsightRule(state, drafts, ruleId, range = 'all', { workPublications = [] } = {}) {
+  const scope = buildInsights(state, drafts, range, { workPublications })
   const rule = scope.rules.find(r => r.id === ruleId)
   if (!rule) throw Object.assign(new Error('这条规则已经不成立了，数据可能变了'), { status: 409 })
   if (!rule.target) throw Object.assign(new Error('皮肤对比只作参考，不写进 skill'), { status: 400 })
@@ -502,8 +535,8 @@ function resolveInsightRule(state, drafts, ruleId, range = 'all') {
 }
 
 /** 生成要写入的预览。不写文件，走统一托管通道并返回目标文件哈希。 */
-export async function previewRule(state, drafts, ruleId, skillsDir, range = 'all') {
-  const { rule, section } = resolveInsightRule(state, drafts, ruleId, range)
+export async function previewRule(state, drafts, ruleId, skillsDir, range = 'all', { workPublications = [] } = {}) {
+  const { rule, section } = resolveInsightRule(state, drafts, ruleId, range, { workPublications })
   const preview = await previewManagedSkillEdit(skillsDir, rule.target, text => ({
     ruleId,
     section,
@@ -520,9 +553,9 @@ export async function applyRule(
   ruleId,
   skillsDir,
   range = 'all',
-  { expectedHash, confirmed } = {},
+  { expectedHash, confirmed, workPublications = [] } = {},
 ) {
-  const { rule, section } = resolveInsightRule(state, drafts, ruleId, range)
+  const { rule, section } = resolveInsightRule(state, drafts, ruleId, range, { workPublications })
   const result = await applyManagedSkillEdit(skillsDir, rule.target, {
     expectedHash,
     confirmed,

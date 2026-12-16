@@ -1,5 +1,7 @@
 // In-page engine: runs src/host.js createHandler in memory over the VFS, behind client/state.js's transport.
 import { createHandler } from '../src/host.js'
+import { reconcileInterruptedWorkJobs } from '../src/newspic-jobs.js'
+import { NewspicStore } from '../src/newspic-store.js'
 import { PREP_EMPTY } from '../src/prep.js'
 import { JsonStore, Store } from '../src/store.js'
 import { createChromeFetch } from './fetch-adapter.js'
@@ -88,21 +90,31 @@ export function createChromeEngine({ vfs, providerStore, fetchImpl, permsApi, tr
   const ctx = createChromeCtx({ providerStore, fetchImpl: chromeFetch })
   const store = new Store(ROOT)
   const prepStore = new JsonStore(ROOT, { file: 'prep.json', empty: PREP_EMPTY })
-  const handler = createHandler(ctx, { store, prepStore, fetchImpl: chromeFetch, hostLabel: 'chrome' })
-  const started = markInterruptedJobs(store).catch(() => {})
+  const newspicStore = new NewspicStore(ROOT)
+  const handler = createHandler(ctx, { store, prepStore, newspicStore, fetchImpl: chromeFetch, hostLabel: 'chrome' })
+  const started = Promise.all([
+    markInterruptedJobs(store),
+    reconcileInterruptedWorkJobs({ root: ROOT, newspicStore }),
+  ]).catch(() => {})
 
+  // 同步/恢复后作品索引按作品文件重建（与 DSH 的 onRestored 一致）：合并出的 index.json 可能漏掉留下的作品
+  let indexRebuild = Promise.resolve()
   const invalidateCaches = detail => {
     const fullReset = Boolean(detail?.restored || detail?.synced || detail?.reset)
     if (fullReset) handler.resetReview()
-    for (const s of [store, prepStore]) {
+    for (const s of [store, prepStore, newspicStore]) {
       if (fullReset) s.reset()
+      else if (typeof s.reset === 'function' && !('cache' in s)) s.reset()
       else s.cache = null
     }
+    if (fullReset) indexRebuild = indexRebuild.then(() => newspicStore.rebuildIndex()).catch(() => {})
+    return indexRebuild
   }
   vfs?.subscribeChanges?.(invalidateCaches)
 
   async function transport(path, options = {}) {
     await started
+    await indexRebuild
     const chunks = await bodyChunks(options.body)
     const headers = Object.fromEntries(new Headers(options.headers ?? {}))
     if (chunks.length) headers['content-length'] = String(chunks[0].byteLength)
@@ -154,13 +166,13 @@ export function createChromeEngine({ vfs, providerStore, fetchImpl, permsApi, tr
     testConnection: idOrDraft => providerStore.testConnection(idOrDraft, chromeFetch),
   }
   // Seeds through the real handler, so the sample article also becomes the current one.
-  const seedOnboarding = storageArea => seedOnboardingArticleOnce({
+  const seedOnboarding = (storageArea, opts = {}) => seedOnboardingArticleOnce({
     read: () => transport('state'),
     create: input => transport('articles/new', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
     }),
-  }, storageArea)
-  return { transport, handler, ctx, store, prepStore, invalidateCaches, seedOnboarding, hostBridge: { providers } }
+  }, storageArea, opts)
+  return { transport, handler, ctx, store, prepStore, newspicStore, invalidateCaches, seedOnboarding, hostBridge: { providers } }
 }
 
 let onboardingChain = Promise.resolve()
@@ -173,8 +185,9 @@ function withOnboardingLock(fn) {
 }
 
 /** Seed the sample article once per profile, only into an empty workspace. `store` needs read() and create(input). */
-export function seedOnboardingArticleOnce(store, storageArea = globalThis.chrome?.storage?.local) {
+export function seedOnboardingArticleOnce(store, storageArea = globalThis.chrome?.storage?.local, { skipIfTargetModule = '' } = {}) {
   return withOnboardingLock(async () => {
+    if (skipIfTargetModule === 'newspic') return false
     if ((await storageArea.get(ONBOARDED_KEY))[ONBOARDED_KEY]) return false
     const { articles } = await store.read()
     const seed = !articles?.length

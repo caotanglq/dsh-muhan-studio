@@ -61,6 +61,8 @@ import { coverRuns } from '../src/duplicate-article.js'
 import { captureDiagramAnalysis, MAX_DIAGRAM_SUGGESTIONS, mergeDiagramSuggestions, parseDiagramSuggestions } from '../src/inline-diagrams.js'
 import { inlineAnalysisSkill } from '../src/inline-skill.js'
 import { busyLeaseMessage, readActiveJobLeaseSync } from '../src/job-lease.js'
+import { resolveMigratedWorkForArticle, saveNewspicRun } from '../src/newspic-service.js'
+import { applyNewspicCollabResult, getNewspicCollabPrompt, NEWSPIC_COLLAB_TASKS } from '../src/newspic-collab.js'
 import { checkBanner } from '../src/layout.js'
 import { buildSvgCardPrompt, normalizeSvgCard, serializeSvgCard, SVG_CARD_KINDS, resolveSvgSource } from '../src/svg-cards.js'
 import {
@@ -118,6 +120,7 @@ export const COLLAB_TASKS = [
   'xhs_plan',
   'xhs_card',
   'xhs_redesign_card',
+  ...NEWSPIC_COLLAB_TASKS,
 ]
 
 const DRAFT_RULES = `# 本次输出要求
@@ -647,6 +650,7 @@ export async function getCollabPrompt({ store, prepStore = null, root, skillsDir
   }
   const resolvedRoot = root || store.root
   const resolvedSkillsDir = skillsDir || join(resolvedRoot, 'skills')
+  if (NEWSPIC_COLLAB_TASKS.includes(task)) return getNewspicCollabPrompt({ store, root: resolvedRoot, task, params })
 
   if (task === 'cover_style' || task === 'inline_style') {
     const requestId = typeof params.requestId === 'string' ? params.requestId.trim() : ''
@@ -1342,6 +1346,7 @@ export async function applyCollabResult({ store, prepStore = null, root, invokeH
     throw fail(`不支持的协作任务：${task}（可选：${COLLAB_TASKS.join('、')}）。`, 400)
   }
   const resolvedRoot = root || store.root
+  if (NEWSPIC_COLLAB_TASKS.includes(task)) return applyNewspicCollabResult({ store, root: resolvedRoot, task, params, result })
 
   if (task === 'cover_style' || task === 'inline_style') {
     const requestId = typeof params.requestId === 'string' ? params.requestId.trim() : ''
@@ -2455,6 +2460,33 @@ export async function applyCollabResult({ store, prepStore = null, root, invokeH
       parsed = parseJsonPayload(result)
     }
     if (!parsed) throw fail('task="xhs" 需要合法的小红书卡片 JSON 或 <xhs-meta> 标记。', 400)
+    const standaloneWorkId = !articleId && typeof params.workId === 'string' && params.workId.trim() ? params.workId.trim() : ''
+    if (standaloneWorkId) {
+      const normalized = normalizeXhs(parsed, { blockIds: [], sourceText: '', status: 400, strictCardLength: false })
+      const { payload: cleanPayload, warnings } = splitPayloadAndWarnings(normalized)
+      const saved = await saveNewspicRun({
+        store,
+        workId: standaloneWorkId,
+        allowUnchecked: true,
+        run: {
+          id: `run_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+          payload: cleanPayload,
+          warnings,
+          createdAt: new Date().toISOString(),
+        },
+        setActive: true,
+      })
+      const cardCount = saved.run?.payload?.cards?.length || 0
+      return {
+        ok: true,
+        task,
+        workId: standaloneWorkId,
+        runId: saved.run?.id || '',
+        cardCount,
+        warnings,
+        summary: `已将 ${cardCount} 页贴图卡片及发布文案写回独立作品画布。`,
+      }
+    }
     const initial = await store.read()
     const resolvedTarget = findArticle(initial, articleId, resolveArticleId)
     const key = snapshotKey(resolvedTarget.id, 'xhs')
@@ -2483,6 +2515,12 @@ export async function applyCollabResult({ store, prepStore = null, root, invokeH
       },
     })
     clearPromptSnapshot(store, key)
+    const migrated = await resolveMigratedWorkForArticle({ store, articleId: resolvedTarget.id, workId: params.workId || null })
+    if (migrated && record) {
+      await saveNewspicRun({ store, workId: migrated.id, allowUnchecked: true, run: record, setActive: true }).catch(err => {
+        console.warn('[wechat-studio] collab xhs sync to work failed:', err?.message)
+      })
+    }
     const cardCount = record?.payload?.cards?.length || 0
     return {
       ok: true,
@@ -2559,13 +2597,20 @@ export async function applyCollabResult({ store, prepStore = null, root, invokeH
       touch(target)
       clearPromptSnapshot(store, key)
       recordCollabCompletion(state, { task, articleId: target.id })
-      return { articleId: target.id, title: target.title || '未命名', runId: targetRun.id, cardIndex, warnings }
+      return { articleId: target.id, title: target.title || '未命名', runId: targetRun.id, updatedRun: structuredClone(targetRun), cardIndex, warnings }
     })
+    const migrated = await resolveMigratedWorkForArticle({ store, articleId: out.articleId, workId: params.workId || null })
+    if (migrated && out.updatedRun) {
+      await saveNewspicRun({ store, workId: migrated.id, allowUnchecked: true, run: out.updatedRun, setActive: false }).catch(err => {
+        console.warn('[wechat-studio] collab xhs_redesign_card sync to work failed:', err?.message)
+      })
+    }
+    const { updatedRun: _omitUpdatedRun, ...publicOut } = out
     return {
       ok: true,
       task,
-      ...out,
-      summary: `已更新稿件《${out.title}》小红书第 ${cardIndex + 1} 页卡片设计，画布会自动刷新。`,
+      ...publicOut,
+      summary: `已更新稿件《${publicOut.title}》小红书第 ${cardIndex + 1} 页卡片设计，画布会自动刷新。`,
     }
   }
 

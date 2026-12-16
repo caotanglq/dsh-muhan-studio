@@ -47,7 +47,7 @@ import {
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const STUDIO_URI = 'ui://wechat-studio/studio.html'
 const SUPPORTED_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05']
-const VALID_MODULES = new Set(['paper', 'prep', 'images', 'schedule', 'insights', 'skills'])
+const VALID_MODULES = new Set(['paper', 'newspic', 'prep', 'images', 'schedule', 'insights', 'skills'])
 
 const TOOL_DEFINITIONS = [
   {
@@ -60,12 +60,16 @@ const TOOL_DEFINITIONS = [
       properties: {
         module: {
           type: 'string',
-          enum: ['paper', 'prep', 'images', 'schedule', 'insights', 'skills'],
-          description: '可选初始模块：paper（稿面，默认）、prep（备稿）、images（图库）、schedule（排期）、insights（复盘）、skills（风格与技能）',
+          enum: ['paper', 'newspic', 'prep', 'images', 'schedule', 'insights', 'skills'],
+          description: '可选初始模块：paper（稿面，默认）、newspic（贴图）、prep（备稿）、images（图库）、schedule（排期）、insights（复盘）、skills（风格与技能）',
         },
         articleId: {
           type: 'string',
           description: '可选：直接打开指定 ID 的稿件',
+        },
+        workId: {
+          type: 'string',
+          description: '可选：直接打开指定 ID 的独立贴图作品',
         },
       },
     },
@@ -100,6 +104,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         task: { type: 'string', enum: COLLAB_TASKS },
         articleId: { type: 'string', description: '目标稿件 ID（draft 外建议传入，省略时默认当前稿件）' },
+        workId: { type: 'string', description: '可选：独立贴图作品 ID（newspic_plan / newspic_card 也可放在 params.workId）' },
         params: {
           type: 'object',
           description: '任务参数：如 designPrompt、variant(jike/x)、cardIndex、cardPrompt、blockId、message、style、brief 等',
@@ -118,6 +123,7 @@ const TOOL_DEFINITIONS = [
       properties: {
         task: { type: 'string', enum: COLLAB_TASKS },
         articleId: { type: 'string', description: '目标稿件 ID（draft 外建议传入）' },
+        workId: { type: 'string', description: '可选：独立贴图作品 ID（newspic_plan / newspic_card 也可放在 params.workId）' },
         result: { description: '模型生成的结构化 JSON 对象、Markdown 正文或标记字符串' },
         params: {
           type: 'object',
@@ -190,6 +196,7 @@ const TOOL_DEFINITIONS = [
         label: { type: 'string' },
         task: { type: 'string' },
         articleId: { type: 'string' },
+        workId: { type: 'string' },
         model: { type: 'string' },
       },
     },
@@ -652,6 +659,7 @@ export async function createMcpRuntime({ dataDir, cliDataDir, downloadsDir, fetc
     if (name === 'open_studio') {
       const module = VALID_MODULES.has(args.module) ? args.module : undefined
       const articleId = typeof args.articleId === 'string' && args.articleId.trim() ? args.articleId.trim() : undefined
+      const workId = typeof args.workId === 'string' && args.workId.trim() ? args.workId.trim() : undefined
       const [state, prep] = await Promise.all([store.read(), prepStore.read()])
       const articles = Array.isArray(state?.articles) ? state.articles : []
       const bags = Array.isArray(prep?.bags) ? prep.bags.filter(b => b.status === 'active') : []
@@ -664,6 +672,7 @@ export async function createMcpRuntime({ dataDir, cliDataDir, downloadsDir, fetc
       const structuredContent = {
         ...(module ? { module } : {}),
         ...(articleId ? { articleId } : {}),
+        ...(workId ? { workId } : {}),
       }
       return {
         content: [{ type: 'text', text: summary }],
@@ -697,7 +706,7 @@ export async function createMcpRuntime({ dataDir, cliDataDir, downloadsDir, fetc
         skillsDir: join(store.root, 'skills'),
         task: args.task,
         articleId: args.articleId,
-        params: args.params || {},
+        params: { ...(args.params || {}), ...(args.workId ? { workId: args.workId } : {}) },
         resolveArticleId: state => resolveSelectedArticleId(state, selectionFile),
       })
       const header = [
@@ -726,7 +735,7 @@ export async function createMcpRuntime({ dataDir, cliDataDir, downloadsDir, fetc
         task: args.task,
         articleId: args.articleId,
         result: args.result,
-        params: args.params || {},
+        params: { ...(args.params || {}), ...(args.workId ? { workId: args.workId } : {}) },
         resolveArticleId: state => resolveSelectedArticleId(state, selectionFile),
         fetchImpl,
       })
@@ -848,6 +857,7 @@ export async function createMcpRuntime({ dataDir, cliDataDir, downloadsDir, fetc
           label: args.label,
           task: args.task,
           articleId: args.articleId,
+          workId: args.workId,
           model: args.model,
         })
       } else if (action === 'status') {

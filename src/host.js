@@ -5,7 +5,7 @@ import { COVER_PROVIDER_META, COVER_RESOLUTIONS, COVER_FORMATS, MAX_COVER_COUNT,
 import { dirname, join, resolve, sep } from 'node:path'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
-import { defaultSelection, listModels, modelInfo, modelOverride, modelSlotOverrides, modelStatus, modelVisionSupport, setModelOverride, setModelSlotOverrides, skillSources } from './ai.js'
+import { callModel, defaultSelection, listModels, modelInfo, modelOverride, modelSlotOverrides, modelStatus, modelVisionSupport, setModelOverride, setModelSlotOverrides, skillSources } from './ai.js'
 import { BANNER_CHOICES, BANNER_STYLES, DEFAULT_BANNER } from './banner.js'
 import { blockKind, cleanImportedMarkdown, clearSchedule, correctPublishedAt, createArticle, fixPlan, HOOK_IDS, isCheckable, layoutFingerprint, listMeta, markPublished, newId, revisionChanges, setSchedule, snapshot, splitMarkdown, toMarkdown, touch, undo, unpublish } from './article.js'
 import { MAX_LOCAL_IMAGE } from './cloudinary.js'
@@ -65,6 +65,14 @@ import {
 } from './custom-cover-styles.js'
 import { END_MARK_STYLE_IDS, IMAGE_FRAME_STYLE_IDS, normalizeEndMark, normalizeImageFrame, STYLES, THEMES, detectionText, renderLayout, resolveLayoutPreferences, themeColors } from './layout.js'
 import { isLibraryPath, routeLibrary } from './library-routes.js'
+import { NewspicStore } from './newspic-store.js'
+import { ensureArticleNewspicDetached } from './newspic-migrate.js'
+import { isNewspicPath, routeNewspic } from './newspic-routes.js'
+import { deleteNewspicRun, getNewspicStore, resolveMigratedWorkForArticle, saveNewspicRun, selectNewspicRun } from './newspic-service.js'
+import { listAllWorkSchedules, planWorkAccountPush, recordWorkDelivery, workPublicationsOf } from './newspic-delivery.js'
+import { alignDuplicateTendencyKeys, parseTargetRef } from './newspic-insights.js'
+import { assertWorkDeliverable, createDefaultPageRenderer, reconcileInterruptedWorkJobs } from './newspic-jobs.js'
+import { createDefaultOutlinePlanner } from './newspic-plan.js'
 import { normalizeHex } from './custom-theme.js'
 import { ensureMigratedLessons, listGrowthCandidates, proposeEvidenceGroups, reviewArticle, reviewLessons, readPublicArticle, resetReviewCache, resolveReviewNoteExcerpt } from './article-review.js'
 import { newAttemptFields, normalizePrimaryMetric, recordUse, REVIEW_PARTS } from './review-growth/attempts.js'
@@ -204,9 +212,13 @@ function bannerView(article) {
   }
 }
 
-async function syncDetailDraftTopics(store, state, targetDetailKeys = null) {
+async function loadWorkPublications(deps) {
+  return workPublicationsOf(deps?.newspicStore)
+}
+
+async function syncDetailDraftTopics(store, state, targetDetailKeys = null, { workPublications = [] } = {}) {
   const articles = (await store.read()).articles
-  const view = buildInsights(state, articles)
+  const view = buildInsights(state, articles, 'all', { workPublications })
   const draftBackfills = new Map()
   for (const d of view.details) {
     if (targetDetailKeys && !targetDetailKeys.has(d.key)) continue
@@ -234,13 +246,14 @@ async function applyDraftTopicBackfills(store, backfills) {
 
 async function insightsView(deps, range = 'all') {
   await ensureMigratedLessons(deps)
-  const [insights, state, appliedPrincipleSkills] = await Promise.all([
+  const [insights, state, appliedPrincipleSkills, workPublications] = await Promise.all([
     deps.insightsStore.read(),
     deps.store.read(),
     readAppliedPrinciplesMap(join(deps.store.root, 'skills')),
+    workPublicationsOf(deps.newspicStore),
   ])
   return {
-    ...buildInsights(insights, state.articles, ['7', '30', 'all'].includes(range) ? range : 'all'),
+    ...buildInsights(insights, state.articles, ['7', '30', 'all'].includes(range) ? range : 'all', { workPublications }),
     appliedPrincipleSkills,
     supportsManagedSkills: deps.supportsManagedSkills !== false,
   }
@@ -807,7 +820,10 @@ function isDraftJobRunning(store, articleId, ownerId = null) {
   return activeDraftJob(store, articleId, ownerId)?.status === 'running'
 }
 
-function activeNewspicJob(store, articleId, ownerId = null) {
+// 独立作品推草稿与渲染共用作品级租约（newspic-work），两者原子互斥；文章推送仍用 newspic
+const NEWSPIC_WORK_LEASE = 'newspic-work'
+
+function activeNewspicJob(store, articleId, ownerId = null, scope = 'newspic') {
   const map = newspicJobMap(store)
   const local = map.get(articleId)
   if (local) {
@@ -817,8 +833,9 @@ function activeNewspicJob(store, articleId, ownerId = null) {
       return publicDraftJob(local)
     }
   }
-  const remote = readActiveJobLeaseSync(store?.root, articleId, 'newspic', ownerId)
-  if (!remote) return null
+  const remote = readActiveJobLeaseSync(store?.root, articleId, scope, ownerId)
+  // 作品级租约也可能是渲染任务持有：只把推送当成推送进度
+  if (!remote || remote.kind !== 'newspic') return null
   return {
     id: remote.jobId,
     kind: 'newspic',
@@ -898,6 +915,7 @@ async function parseNewspicZipPayload(zipBuffer) {
   })
   return {
     id: typeof manifest.id === 'string' ? manifest.id.trim() : '',
+    workId: typeof manifest.workId === 'string' ? manifest.workId.trim() : '',
     runId: typeof manifest.runId === 'string' ? manifest.runId.trim() : '',
     title: typeof manifest.title === 'string' ? manifest.title.trim() : '',
     content: typeof manifest.content === 'string' ? manifest.content.trim() : '',
@@ -911,6 +929,7 @@ async function parseNewspicZipPayload(zipBuffer) {
 
 async function startWechatNewspicJob(deps, {
   article,
+  workId = '',
   runId = '',
   title = '',
   content = '',
@@ -923,7 +942,8 @@ async function startWechatNewspicJob(deps, {
   const map = newspicJobMap(store)
   const existing = map.get(article.id)
   if (existing?.status === 'running') return existing
-  const remote = readActiveJobLeaseSync(store?.root, article.id, 'newspic', ownerId)
+  const leaseScope = workId ? NEWSPIC_WORK_LEASE : 'newspic'
+  const remote = readActiveJobLeaseSync(store?.root, article.id, leaseScope, ownerId)
   if (remote) {
     throw Object.assign(new Error(busyLeaseMessage(remote, '推送公众号贴图')), { status: 409 })
   }
@@ -943,7 +963,7 @@ async function startWechatNewspicJob(deps, {
   const jobId = randomUUID()
   const now = Date.now()
   const leaseHandle = store?.root
-    ? acquireJobLeaseSync(store.root, article.id, 'newspic', {
+    ? acquireJobLeaseSync(store.root, article.id, leaseScope, {
       ownerId,
       host: hostLabel,
       label: '推送公众号贴图',
@@ -1090,14 +1110,29 @@ async function startWechatNewspicJob(deps, {
     onProgress,
   }).then(async result => {
     await flushCache()
-    await recordXhsNewspicPush(store, {
-      id: article.id,
-      runId: cleanRunId,
-      mediaId: result.mediaId,
-      appId,
-      pushedAt: new Date().toISOString(),
-      cards: result.cardReceipts,
-    }).catch(() => {})
+    if (workId) {
+      const ns = getNewspicStore(deps)
+      await recordWorkDelivery({
+        newspicStore: ns,
+        workId,
+        allowUnchecked: true,
+        runId: cleanRunId,
+        appId,
+        mediaId: result.mediaId,
+        cardReceipts: result.cardReceipts,
+        status: 'succeeded',
+        now: new Date().toISOString(),
+      }).catch(err => console.warn('[wechat-studio] recordWorkDelivery failed:', err?.message))
+    } else {
+      await recordXhsNewspicPush(store, {
+        id: article.id,
+        runId: cleanRunId,
+        mediaId: result.mediaId,
+        appId,
+        pushedAt: new Date().toISOString(),
+        cards: result.cardReceipts,
+      }).catch(err => console.warn('[wechat-studio] recordXhsNewspicPush failed:', err?.message))
+    }
     const finishedAt = Date.now()
     job.status = 'succeeded'
     job.stage = 'done'
@@ -1108,8 +1143,23 @@ async function startWechatNewspicJob(deps, {
     job.warnings = [...clientWarnings, ...(Array.isArray(result.warnings) ? result.warnings : [])]
   }).catch(async err => {
     await flushCache()
-    if (err?.code === 'NEWSPIC_REUSED_MEDIA_EXPIRED') {
-      job.reusedMediaExpired = true
+    const reusedExpired = err?.code === 'NEWSPIC_REUSED_MEDIA_EXPIRED'
+    // 复用素材已失效：前端据此自动全量重新上传；旧回执清掉，免得下次又拿失效素材复用
+    if (reusedExpired) job.reusedMediaExpired = true
+    if (workId) {
+      const ns = getNewspicStore(deps)
+      await recordWorkDelivery({
+        newspicStore: ns,
+        workId,
+        allowUnchecked: true,
+        runId: cleanRunId,
+        appId,
+        status: 'failed',
+        ...(reusedExpired ? { cardReceipts: [] } : {}),
+        error: err?.message || '推送公众号贴图草稿失败',
+        now: new Date().toISOString(),
+      }).catch(() => {})
+    } else if (reusedExpired) {
       await clearXhsNewspicCardReceipts(store, { id: article.id, runId: cleanRunId }).catch(() => {})
     }
     const finishedAt = Date.now()
@@ -1809,17 +1859,18 @@ async function renderStylePreviewMarkdown(storeRoot, profile) {
   }
 }
 
-async function snapshotState(ctx, store, pipeline, prepStore, { selection = null, ownerId = null } = {}) {
+async function snapshotState(ctx, store, pipeline, prepStore, { selection = null, ownerId = null, newspicStore = null } = {}) {
   const state = await store.read()
   const activeId = selection ? selection.get(state) : state.currentId
   const current = state.articles.find(a => a.id === activeId && !a.archivedAt) ?? null
   const info = modelInfo(ctx)
-  const [settings, inlineCatalog, styleState, modelSupportsImages, prepState] = await Promise.all([
+  const [settings, inlineCatalog, styleState, modelSupportsImages, prepState, newspicSchedules] = await Promise.all([
     readSettings(store.root),
     readInlineStyleCatalog(join(store.root, 'skills'), { storeRoot: store.root }),
     readStyleState(store.root),
     modelVisionSupport(ctx, 'derive'),
     prepStore ? prepStore.read() : Promise.resolve(PREP_EMPTY),
+    newspicStore ? listAllWorkSchedules(newspicStore).catch(() => []) : Promise.resolve([]),
   ])
   return {
     brand: settings.brand,
@@ -1836,6 +1887,7 @@ async function snapshotState(ctx, store, pipeline, prepStore, { selection = null
     articles: state.articles.map(listMeta).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     current: view(current, pipeline, store, inlineCatalog.styles.map(withInlineStylePreviewUrl), inlineCatalog.warnings, settings, prepStore ? prepState : PREP_EMPTY, state.articles, ownerId),
     prepPlaceholders: buildPrepPlaceholders(prepState),
+    newspicSchedules,
     model: info ? info.model : null, modelPinned: Boolean(modelOverride()), modelSlots: modelSlotOverrides(), modelOk: modelStatus.ok, modelError: modelStatus.error, modelSupportsImages,
     storageProblems: [...store.problems, ...(prepStore?.problems ?? [])].map(p => p.message),
     lastCollab: state.lastCollab ?? null,
@@ -1908,7 +1960,7 @@ export async function route(deps, req, res) {
   const prepStore = getPrepStore(deps)
   const url = new URL(req.url, 'http://local')
   const path = url.pathname.replace(/^.*\/wechat-studio\/?/, '')
-  const snap = () => snapshotState(ctx, store, pipeline, prepStore, { selection, ownerId })
+  const snap = () => snapshotState(ctx, store, pipeline, prepStore, { selection, ownerId, newspicStore: deps.newspicStore ?? null })
   const ok = async () => json(res, 200, await snap())
   const get = req.method === 'GET'
   const patch = req.method === 'PATCH'
@@ -1924,6 +1976,14 @@ export async function route(deps, req, res) {
         isCoverBusy: articleId => Boolean(activeCoverJob(store, articleId, ownerId)),
         isDiagramBusy: articleId => Boolean(activeDiagramJob(store, articleId, ownerId)),
       },
+    })
+  }
+
+  if (isNewspicPath(path)) {
+    return routeNewspic({ ...deps, prepStore }, req, res, path, url, {
+      json, readBuffer, readJson,
+      // 作品推草稿的任务和文章一样记在内存表里，键是作品 ID；作品详情带上它，画布才能显示推送进度
+      pushJobOf: workId => activeNewspicJob(store, workId, ownerId, NEWSPIC_WORK_LEASE),
     })
   }
 
@@ -1958,6 +2018,10 @@ export async function route(deps, req, res) {
         if (deps.insightsStore) {
           if (typeof deps.insightsStore.reset === 'function') deps.insightsStore.reset()
           else deps.insightsStore.cache = null
+        }
+        if (deps.newspicStore) {
+          deps.newspicStore.reset()
+          await deps.newspicStore.rebuildIndex().catch(() => {})
         }
         return json(res, 200, out)
       }
@@ -2011,7 +2075,7 @@ export async function route(deps, req, res) {
         onDisconnectGDrive: async () => {
           await disposeDesktopGDriveOAuth().catch(() => {})
         },
-        onRestored: () => {
+        onRestored: async () => {
           if (typeof store.reset === 'function') store.reset()
           else store.cache = null
           if (typeof prepStore.reset === 'function') prepStore.reset()
@@ -2021,6 +2085,10 @@ export async function route(deps, req, res) {
           if (deps.insightsStore) {
             if (typeof deps.insightsStore.reset === 'function') deps.insightsStore.reset()
             else deps.insightsStore.cache = null
+          }
+          if (deps.newspicStore) {
+            deps.newspicStore.reset()
+            await deps.newspicStore.rebuildIndex().catch(() => {})
           }
         },
       })
@@ -2476,9 +2544,51 @@ export async function route(deps, req, res) {
       throw err
     }
     const parsed = await parseNewspicZipPayload(zipBuffer)
+    const settings = await readSettings(store.root)
+    const workId = parsed.workId || url.searchParams.get('workId') || ''
+    if (workId) {
+      const ns = getNewspicStore(deps)
+      const detail = await ns.get(workId, { includeRuns: true })
+      assertWorkDeliverable(detail)
+      const runs = Array.isArray(detail.runs) ? detail.runs : []
+      const matchedRun = (parsed.runId ? runs.find(r => r.id === parsed.runId) : null)
+        || runs.find(r => r.id === detail.activeRunId)
+        || runs.at(-1)
+        || null
+      const resolvedRunId = parsed.runId || matchedRun?.id || ''
+      const resolvedTitle = parsed.title || matchedRun?.payload?.title || detail.title || '未命名'
+      const resolvedContent = parsed.content || xhsNewspicContent({
+        body: matchedRun?.payload?.body ?? '',
+        tags: matchedRun?.payload?.tags ?? [],
+        fallbackTitle: resolvedTitle,
+      })
+      const appId = settings.mp?.appId || ''
+      const pushPlan = appId && resolvedRunId
+        ? planWorkAccountPush({ work: detail, runId: resolvedRunId, appId, forceNew: parsed.forceNew })
+        : { existingMediaId: null, mode: 'create' }
+      if (pushPlan.mode === 'create' && parsed.images.some(item => item.reused)) {
+        return json(res, 400, { error: '当前账号尚无有效历史回执或已切换账号，请重新上传卡片素材后再推送。' })
+      }
+      // 复用的素材必须是本账号这一版本推送回执里的，不能拿任意 media_id 拼进草稿
+      const ownedMediaIds = new Set(Object.values(detail.deliveries?.[pushPlan.key]?.cardReceipts ?? {}).map(r => r?.mediaId).filter(Boolean))
+      if (parsed.images.some(item => item.reused && !ownedMediaIds.has(item.mediaId))) {
+        return json(res, 400, { error: '复用的贴图素材不在当前账号的推送回执里，请重新上传卡片素材后再推送。' })
+      }
+      const job = await startWechatNewspicJob(deps, {
+        article: { id: detail.id, title: detail.title || resolvedTitle },
+        workId: detail.id,
+        runId: resolvedRunId,
+        title: resolvedTitle,
+        content: resolvedContent,
+        images: parsed.images,
+        settings,
+        existingMediaId: pushPlan.existingMediaId,
+        clientWarnings: parsed.warnings,
+      })
+      return json(res, 200, { ...(await snap()), ok: true, jobId: job.id, workId: detail.id })
+    }
     const state = await store.read()
     const article = mustFind(state, parsed.id || url.searchParams.get('id'), selection)
-    const settings = await readSettings(store.root)
     const runs = xhsRunsView(article)
     const matchedRun = (parsed.runId ? runs.find(r => r.id === parsed.runId) : null)
       || runs.find(r => r.active)
@@ -2520,6 +2630,7 @@ export async function route(deps, req, res) {
     let topicBackfills = null
     await deps.insightsStore.update(async state => {
       if (parsed.kind !== 'detail') {
+        if (parsed.kind === 'tendency') parsed.articles = alignDuplicateTendencyKeys(state.tendency?.articles, parsed.articles)
         state[parsed.kind] = parsed
         if (parsed.kind === 'tendency' && (state.details ?? []).length) {
           topicBackfills = await syncDetailDraftTopics(store, state)
@@ -2701,7 +2812,8 @@ export async function route(deps, req, res) {
           if (draft.publishedAt || draft.archivedAt) {
             throw Object.assign(new Error('只能为未发表且未归档的稿件设置参考'), { status: 400 })
           }
-          const boundIds = new Set(enrichRows(state, articles).map(r => r.articleId).filter(Boolean))
+          const workPublications = await loadWorkPublications(deps)
+          const boundIds = new Set(enrichRows(state, articles, { workPublications }).map(r => r.articleId).filter(Boolean))
           if (boundIds.has(draftId)) {
             throw Object.assign(new Error('该稿件已关联发表文章，请选择未发表的新稿'), { status: 400 })
           }
@@ -2828,7 +2940,8 @@ export async function route(deps, req, res) {
             throw Object.assign(new Error('主要观察指标已被修改，请刷新后核对再保存'), { status: 409 })
           }
           const articles = (await store.read()).articles
-          const view = buildInsights(state, articles)
+          const workPublications = await loadWorkPublications(deps)
+          const view = buildInsights(state, articles, 'all', { workPublications })
           const pairInfo = resolveExperimentPair({
             experiment: exp,
             details: view.details,
@@ -3321,7 +3434,8 @@ export async function route(deps, req, res) {
         detail.topic = nextTopic
         if (nextTopic) {
           const articles = (await store.read()).articles
-          const view = buildInsights(state, articles)
+          const workPublications = await loadWorkPublications(deps)
+          const view = buildInsights(state, articles, 'all', { workPublications })
           matchedDraftId = view.details.find(d => d.key === detail.key)?.draftId ?? null
         }
       })
@@ -3425,7 +3539,8 @@ export async function route(deps, req, res) {
       if (targetId && nextTopic) {
         await deps.insightsStore.update(async ins => {
           const articles = (await store.read()).articles
-          const view = buildInsights(ins, articles)
+          const workPublications = await loadWorkPublications(deps)
+          const view = buildInsights(ins, articles, 'all', { workPublications })
           for (const d of view.details) {
             if (d.draftId === targetId && !String(d.topic ?? '').trim()) {
               const raw = (ins.details ?? []).find(item => item.key === d.key)
@@ -3948,6 +4063,10 @@ export async function route(deps, req, res) {
       }
       return ok()
     case 'articles/delete': {
+      const preState = await store.read()
+      const preArticle = mustFind(preState, body.id, selection)
+      mustArchived(preArticle, '未归档稿件不能直接删除，请先归档后再删除。')
+      await ensureArticleNewspicDetached({ root: store.root, newspicStore: deps.newspicStore, article: preArticle })
       const queued = await store.update(state => {
         const article = mustFind(state, body.id, selection)
         mustArchived(article, '未归档稿件不能直接删除，请先归档后再删除。')
@@ -4448,24 +4567,32 @@ export async function route(deps, req, res) {
       const key = String(body.key ?? '')
       let syncedDraftId = null
       let detailTopic = ''
+      const workPublications = await loadWorkPublications(deps)
       await deps.insightsStore.update(async state => {
         if (!state.tendency?.articles.some(a => a.key === key)) throw Object.assign(new Error('没有这篇导出文章'), { status: 404 })
         if (body.articleId === 'auto') delete state.matches[key]
         else if (body.articleId == null) state.matches[key] = null
         else {
-          const articles = (await store.read()).articles
-          const draft = articles.find(a => a.id === body.articleId)
-          if (!draft) throw Object.assign(new Error('没有这篇稿件'), { status: 404 })
-          state.matches[key] = body.articleId
-          syncedDraftId = draft.id
-          const view = buildInsights(state, articles)
-          for (const d of view.details) {
-            if (d.articleKey !== key) continue
-            const raw = (state.details ?? []).find(item => item.key === d.key)
-            if (raw && !String(raw.topic ?? '').trim() && String(draft.reviewTopic ?? '').trim()) {
-              raw.topic = normalizeReviewTopic(draft.reviewTopic)
-            } else if (raw && String(raw.topic ?? '').trim() && !String(draft.reviewTopic ?? '').trim()) {
-              detailTopic = normalizeReviewTopic(raw.topic)
+          const targetRef = parseTargetRef(body.articleId)
+          if (targetRef?.kind === 'work') {
+            const ns = getNewspicStore(deps)
+            await ns.get(targetRef.id)
+            state.matches[key] = `work:${targetRef.id}`
+          } else {
+            const articles = (await store.read()).articles
+            const draft = articles.find(a => a.id === body.articleId)
+            if (!draft) throw Object.assign(new Error('没有这篇稿件'), { status: 404 })
+            state.matches[key] = body.articleId
+            syncedDraftId = draft.id
+            const view = buildInsights(state, articles, 'all', { workPublications })
+            for (const d of view.details) {
+              if (d.articleKey !== key) continue
+              const raw = (state.details ?? []).find(item => item.key === d.key)
+              if (raw && !String(raw.topic ?? '').trim() && String(draft.reviewTopic ?? '').trim()) {
+                raw.topic = normalizeReviewTopic(draft.reviewTopic)
+              } else if (raw && String(raw.topic ?? '').trim() && !String(draft.reviewTopic ?? '').trim()) {
+                detailTopic = normalizeReviewTopic(raw.topic)
+              }
             }
           }
         }
@@ -4490,11 +4617,19 @@ export async function route(deps, req, res) {
       return json(res, 200, await insightsView(deps, body.range))
     }
     case 'insights/rule-preview': {
-      const [insights, state] = await Promise.all([deps.insightsStore.read(), store.read()])
-      return json(res, 200, await previewRule(insights, state.articles, String(body.ruleId ?? ''), join(store.root, 'skills'), body.range))
+      const [insights, state, workPublications] = await Promise.all([
+        deps.insightsStore.read(),
+        store.read(),
+        loadWorkPublications(deps),
+      ])
+      return json(res, 200, await previewRule(insights, state.articles, String(body.ruleId ?? ''), join(store.root, 'skills'), body.range, { workPublications }))
     }
     case 'insights/rule-apply': {
-      const [insights, state] = await Promise.all([deps.insightsStore.read(), store.read()])
+      const [insights, state, workPublications] = await Promise.all([
+        deps.insightsStore.read(),
+        store.read(),
+        loadWorkPublications(deps),
+      ])
       try {
         const result = await applyRule(
           insights,
@@ -4502,7 +4637,7 @@ export async function route(deps, req, res) {
           String(body.ruleId ?? ''),
           join(store.root, 'skills'),
           body.range,
-          { expectedHash: body.expectedHash, confirmed: body.confirmed },
+          { expectedHash: body.expectedHash, confirmed: body.confirmed, workPublications },
         )
         return json(res, 200, result)
       } catch (err) {
@@ -4765,10 +4900,20 @@ export async function route(deps, req, res) {
             await store.update(s => {
               const target = s.articles.find(a => a.id === article.id)
               if (target) {
-              target.xhsError = null
-              delete target.xhsCollabJob
-            }
+                target.xhsError = null
+                delete target.xhsCollabJob
+              }
             })
+            const migrated = await resolveMigratedWorkForArticle({ store, newspicStore: deps.newspicStore, articleId: article.id, workId: body.workId || null })
+            if (migrated) {
+              const latestArt = (await store.read()).articles.find(a => a.id === article.id)
+              const latestRun = latestArt?.derivatives?.xhs
+              if (latestRun) {
+                await saveNewspicRun({ newspicStore: deps.newspicStore, store, workId: migrated.id, allowUnchecked: true, run: latestRun, setActive: true }).catch(err => {
+                  console.warn('[wechat-studio] sync async derive/generate xhs to work failed:', err?.message)
+                })
+              }
+            }
           } catch (err) {
             await store.update(s => {
               const target = s.articles.find(a => a.id === article.id)
@@ -4800,6 +4945,18 @@ export async function route(deps, req, res) {
       } finally {
         jobs.delete(lockKey)
         leaseHandle?.release()
+      }
+      if (body.platform === 'xhs') {
+        const migrated = await resolveMigratedWorkForArticle({ store, newspicStore: deps.newspicStore, articleId: article.id, workId: body.workId || null })
+        if (migrated) {
+          const latestArt = (await store.read()).articles.find(a => a.id === article.id)
+          const latestRun = latestArt?.derivatives?.xhs
+          if (latestRun) {
+            await saveNewspicRun({ newspicStore: deps.newspicStore, store, workId: migrated.id, allowUnchecked: true, run: latestRun, setActive: true }).catch(err => {
+              console.warn('[wechat-studio] sync derive/generate xhs to work failed:', err?.message)
+            })
+          }
+        }
       }
       return ok()
     }
@@ -4845,12 +5002,36 @@ export async function route(deps, req, res) {
         jobs.delete(lockKey)
         leaseHandle?.release()
       }
+      const migratedRedesign = await resolveMigratedWorkForArticle({ store, newspicStore: deps.newspicStore, articleId: article.id, workId: body.workId || null })
+      if (migratedRedesign) {
+        const latestArt = (await store.read()).articles.find(a => a.id === article.id)
+        const targetRunId = typeof body.runId === 'string' && body.runId ? body.runId : latestArt?.derivatives?.xhs?.id
+        const updatedRun = (latestArt?.xhsRuns ?? []).find(r => r.id === targetRunId) || latestArt?.derivatives?.xhs
+        if (updatedRun) {
+          await saveNewspicRun({ newspicStore: deps.newspicStore, store, workId: migratedRedesign.id, allowUnchecked: true, run: updatedRun, setActive: false }).catch(err => {
+            console.warn('[wechat-studio] sync derive/redesign-card to work failed:', err?.message)
+          })
+        }
+      }
       return ok()
     }
     case 'derive/update': {
       const state = await store.read()
       const article = mustFind(state, body.id, selection)
       await updateDerivative(store, { id: article.id, platform: body.platform, payload: body.payload, runId: body.runId })
+      if (body.platform === 'xhs') {
+        const migrated = await resolveMigratedWorkForArticle({ store, newspicStore: deps.newspicStore, articleId: article.id, workId: body.workId || null })
+        if (migrated) {
+          const latestState = await store.read()
+          const latestArticle = latestState.articles.find(a => a.id === article.id)
+          const updatedRun = (latestArticle?.xhsRuns ?? []).find(r => r.id === (body.runId || migrated.activeRunId)) || latestArticle?.derivatives?.xhs
+          if (updatedRun) {
+            await saveNewspicRun({ newspicStore: deps.newspicStore, store, workId: migrated.id, allowUnchecked: true, run: updatedRun, setActive: false }).catch(err => {
+              console.warn('[wechat-studio] sync derive/update to work failed:', err?.message)
+            })
+          }
+        }
+      }
       return ok()
     }
     case 'derive/delete': {
@@ -4860,6 +5041,16 @@ export async function route(deps, req, res) {
         return json(res, 409, { error: '图卡正在生成、重设计或推送贴图，请稍候。' })
       }
       await deleteDerivative(store, { id: article.id, platform: body.platform })
+      if (body.platform === 'xhs') {
+        const migrated = await resolveMigratedWorkForArticle({ store, newspicStore: deps.newspicStore, articleId: article.id, workId: body.workId || null })
+        if (migrated) {
+          for (const runSummary of migrated.runSummaries ?? []) {
+            await deleteNewspicRun({ newspicStore: deps.newspicStore, store, workId: migrated.id, allowUnchecked: true, runId: runSummary.id }).catch(err => {
+              console.warn('[wechat-studio] sync derive/delete to work failed:', err?.message)
+            })
+          }
+        }
+      }
       return ok()
     }
     case 'derive/xhs/select': {
@@ -4869,6 +5060,12 @@ export async function route(deps, req, res) {
         return json(res, 409, { error: '小红书卡片正在生成或重设计，请稍候。' })
       }
       await selectXhsRun(store, { id: article.id, runId: body.runId })
+      const migrated = await resolveMigratedWorkForArticle({ store, newspicStore: deps.newspicStore, articleId: article.id, workId: body.workId || null })
+      if (migrated && body.runId) {
+        await selectNewspicRun({ newspicStore: deps.newspicStore, store, workId: migrated.id, allowUnchecked: true, runId: body.runId }).catch(err => {
+          console.warn('[wechat-studio] sync derive/xhs/select to work failed:', err?.message)
+        })
+      }
       return ok()
     }
     case 'derive/xhs/delete-run': {
@@ -4878,6 +5075,12 @@ export async function route(deps, req, res) {
         return json(res, 409, { error: '图卡正在生成、重设计或推送贴图，请稍候。' })
       }
       await deleteXhsRun(store, { id: article.id, runId: body.runId })
+      const migrated = await resolveMigratedWorkForArticle({ store, newspicStore: deps.newspicStore, articleId: article.id, workId: body.workId || null })
+      if (migrated && body.runId) {
+        await deleteNewspicRun({ newspicStore: deps.newspicStore, store, workId: migrated.id, allowUnchecked: true, runId: body.runId }).catch(err => {
+          console.warn('[wechat-studio] sync derive/xhs/delete-run to work failed:', err?.message)
+        })
+      }
       return ok()
     }
     case 'prep/notes': {
@@ -5224,6 +5427,7 @@ export function requestRejection(ctx, req) {
 export function createHandler(ctx, {
   store = new Store(),
   prepStore = new JsonStore(store.root, { file: 'prep.json', empty: PREP_EMPTY }),
+  newspicStore = new NewspicStore(store.root),
   fetchImpl = fetch,
   getAuthCtx,
   isolateSelection = false,
@@ -5232,15 +5436,18 @@ export function createHandler(ctx, {
   hostLabel = 'dsh',
   saveDownload = null,
   createCloudBackend = null,
+  callModelFn = callModel,
 } = {}) {
   const ownerId = createJobOwner()
   const selection = createSelectionController({ isolateSelection, selectionFile })
   const pipeline = new Pipeline({ ctx, store, skillsDir: join(store.root, 'skills'), fetchImpl, hostLabel, ownerId })
   const insightsStore = new JsonStore(store.root, { file: 'insights.json', empty: INSIGHTS_EMPTY })
   const versionChecker = createVersionChecker({ currentVersion: VERSION, fetchImpl })
-  const deps = { ctx, store, prepStore, pipeline, insightsStore, versionChecker, fetchImpl, selection, ownerId, hostLabel, isolateModel, saveDownload, createCloudBackend }
+  const planNewspicOutline = createDefaultOutlinePlanner({ ctx, callModelFn })
+  const renderNewspicPage = createDefaultPageRenderer({ ctx, root: store.root, callModelFn })
+  const deps = { ctx, store, prepStore, newspicStore, pipeline, insightsStore, versionChecker, fetchImpl, selection, ownerId, hostLabel, isolateModel, saveDownload, createCloudBackend, planNewspicOutline, renderNewspicPage }
   const startupReady = (async () => {
-    const [state] = await Promise.all([store.read(), prepStore.read()])
+    const [state] = await Promise.all([store.read(), prepStore.read(), reconcileInterruptedWorkJobs({ root: store.root, newspicStore }).catch(() => {})])
     for (const problem of [...store.problems, ...prepStore.problems]) {
       const warn = ctx.get('logger')?.warn
       if (typeof warn === 'function') warn(problem.message)

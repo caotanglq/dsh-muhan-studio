@@ -1,0 +1,610 @@
+import React from 'react'
+import { XHS_DESIGN_STYLE_OPTIONS } from '../src/xhs-style-kits.js'
+import { WorkCanvasView } from './derive.jsx'
+import { EditorialMasthead } from './editorial-chrome.jsx'
+import { MaterialMentionsMenu } from './material-mentions.jsx'
+import { NewspicBrandSelector } from './newspic-brand.jsx'
+import { NewspicComposer, NewspicQuickbar } from './newspic-composer.jsx'
+import { NewspicGallery } from './newspic-gallery.jsx'
+import { NewspicOutlineEditor } from './newspic-outline.jsx'
+import { NewspicTemplatesStrip } from './newspic-templates.jsx'
+import {
+  archiveNewspicWorkAction,
+  cancelNewspicWorkAction,
+  copyNewspicWorkAction,
+  createNewspicWorkAction,
+  loadNewspicBrandsAction,
+  loadNewspicWorks,
+  loadXhsTemplates,
+  openNewspicWork,
+  planNewspicWorkAction,
+  renderNewspicWorkAction,
+  restoreNewspicWorkAction,
+  retryNewspicWorkAction,
+  reviseNewspicOutlineAction,
+  saveNewspicWorkAction,
+  setState,
+  toast,
+  undoNewspicOutlineAction,
+  uploadNewspicAssetAction,
+  useStudio,
+  withErrorToast,
+} from './state.js'
+import {
+  filterAndSortWorks,
+  hasInput,
+  hasRunningWorkJobs,
+  mergeSaveResponse,
+  shouldCollapseComposer,
+  workResumeTarget,
+} from './newspic-home-model.js'
+import { insertMentionToken, matchMentionQuery, searchMentionCandidates } from './newspic-materials.js'
+
+// 按钮直接触发的作品操作：失败时弹出服务端给的原因（如正在推送时补绘返回的 409），不再静默
+const cancelWork = withErrorToast(cancelNewspicWorkAction, '取消生成失败，请重试')
+const retryWork = withErrorToast(retryNewspicWorkAction, '补绘失败，请重试')
+const copyWork = withErrorToast(item => copyNewspicWorkAction({ workId: item.id }), '复制作品失败，请重试')
+const archiveWork = withErrorToast(item => archiveNewspicWorkAction({ workId: item.id, expectedRev: item.rev }), '归档失败，请重试')
+const restoreWork = withErrorToast(item => restoreNewspicWorkAction({ workId: item.id, expectedRev: item.rev }), '恢复作品失败，请重试')
+
+// 内置风格与文章小红书同一套风格库：ID 必须是服务端认识的风格，策划时按 ID 取完整设计提示词
+const BUILTIN_TEMPLATE_KITS = XHS_DESIGN_STYLE_OPTIONS
+  .filter(o => o.id !== 'auto')
+  .map(({ id, label, tagline }) => ({ id, label, tagline }))
+
+export function NewspicHomeView({ data }) {
+  const works = useStudio(s => s.newspicWorks)
+  const loading = useStudio(s => s.newspicLoading)
+  const activeWorkId = useStudio(s => s.activeWorkId)
+  const activeWork = useStudio(s => s.activeWork)
+  const activeWorkRuns = useStudio(s => s.activeWorkRuns)
+  const activeWorkPushJob = useStudio(s => s.activeWorkPushJob)
+
+  const [prompt, setPrompt] = React.useState('')
+  const [refs, setRefs] = React.useState([])
+  const [style, setStyle] = React.useState('auto')
+  const [pageCount, setPageCount] = React.useState('auto')
+  const [templateSelection, setTemplateSelection] = React.useState({ kit: null, templateId: null, templateRevision: null })
+  const [brands, setBrands] = React.useState([])
+  const [selectedBrandId, setSelectedBrandId] = React.useState(null)
+  const [useBrand, setUseBrand] = React.useState(true)
+  const personalTemplates = useStudio(s => s.xhsTemplates?.templates) ?? []
+  // 模板与品牌选择随草稿输入保存，服务端在策划时据此冻结快照
+  const choicesRef = React.useRef({})
+  choicesRef.current = {
+    templateId: templateSelection.templateId ?? null,
+    templateRevision: templateSelection.templateRevision ?? null,
+    kit: templateSelection.kit || null,
+    brandId: selectedBrandId,
+    useBrand,
+  }
+  const [submitting, setSubmitting] = React.useState(false)
+  const [uploading, setUploading] = React.useState(false)
+  const [draftWorkId, setDraftWorkId] = React.useState(null)
+  const [saveState, setSaveState] = React.useState('idle')
+  const [saveError, setSaveError] = React.useState('')
+  const [focused, setFocused] = React.useState(false)
+  const [composing, setComposing] = React.useState(false)
+  const [dragging, setDragging] = React.useState(false)
+  const [scrollTop, setScrollTop] = React.useState(0)
+  const [composerOutOfView, setComposerOutOfView] = React.useState(false)
+  const [query, setQuery] = React.useState('')
+  const [sourceFilter, setSourceFilter] = React.useState('all')
+  const [statusFilter, setStatusFilter] = React.useState('all')
+  const [sortBy, setSortBy] = React.useState('updatedAt')
+  const [mentionDismissed, setMentionDismissed] = React.useState(false)
+
+  const homeRef = React.useRef(null)
+  const composerSlotRef = React.useRef(null)
+  const dragDepthRef = React.useRef(0)
+  const textareaRef = React.useRef(null)
+  const selectionRef = React.useRef({ start: 0, end: 0 })
+  const saveChainRef = React.useRef(Promise.resolve())
+  const localSeqRef = React.useRef(0)
+  const draftIdRef = React.useRef(null)
+  const draftRevRef = React.useRef(1)
+
+  React.useEffect(() => {
+    void loadNewspicWorks({ includeArchived: true }).catch(() => {})
+    void loadNewspicBrandsAction().then(res => {
+      setBrands(res?.profiles ?? [])
+      setSelectedBrandId(prev => prev ?? res?.defaultBrandId ?? res?.profiles?.[0]?.id ?? null)
+    }).catch(() => {})
+    void loadXhsTemplates().catch(() => {})
+  }, [])
+
+  // 渲染在后台跑：列表里有任务时刷新列表；打开中的作品在生成时刷新详情，进度页逐页前进、结束后自动切到画布
+  const watchingActive = Boolean(activeWorkId && activeWork?.status === 'generating')
+  React.useEffect(() => {
+    if (!hasRunningWorkJobs(works) && !watchingActive) return undefined
+    const timer = setInterval(() => {
+      void loadNewspicWorks({ includeArchived: true }).catch(() => {})
+      if (watchingActive) void openNewspicWork(activeWorkId, { includeRuns: true }).catch(() => {})
+    }, watchingActive ? 1500 : 3000)
+    return () => clearInterval(timer)
+  }, [works, watchingActive, activeWorkId])
+
+  const flushSave = React.useCallback(async (nextPrompt, nextRefs, nextStyle, nextPageCount) => {
+    if (!hasInput({ text: nextPrompt, refs: nextRefs })) return true
+    const seq = ++localSeqRef.current
+    setSaveState('saving')
+    setSaveError('')
+    const task = saveChainRef.current.then(async () => {
+      try {
+        if (!draftIdRef.current) {
+          const created = await createNewspicWorkAction({
+            title: nextPrompt.trim().slice(0, 32) || '未命名贴图',
+            input: { prompt: nextPrompt, refs: nextRefs, style: nextStyle, pageCount: nextPageCount, aspectRatio: '3:4', ...choicesRef.current },
+          })
+          draftIdRef.current = created.work.id
+          draftRevRef.current = created.work.rev
+          setDraftWorkId(created.work.id)
+        } else {
+          const saved = await saveNewspicWorkAction({
+            workId: draftIdRef.current,
+            expectedRev: draftRevRef.current,
+            patch: {
+              input: { prompt: nextPrompt, refs: nextRefs, style: nextStyle, pageCount: nextPageCount, aspectRatio: '3:4', ...choicesRef.current },
+            },
+          })
+          const merged = mergeSaveResponse({
+            currentLocalSeq: localSeqRef.current,
+            responseSeq: seq,
+            currentRev: draftRevRef.current,
+            responseRev: saved.work.rev,
+          })
+          draftRevRef.current = merged.nextRev
+        }
+        if (seq === localSeqRef.current) setSaveState('saved')
+        return true
+      } catch (err) {
+        setSaveState('error')
+        setSaveError(err?.message || '自动保存失败，请重试')
+        return false
+      }
+    })
+    saveChainRef.current = task.catch(() => {})
+    return task
+  }, [])
+
+  React.useEffect(() => {
+    if (!hasInput({ text: prompt, refs })) return undefined
+    const timer = setTimeout(() => {
+      void flushSave(prompt, refs, style, pageCount)
+    }, 600)
+    return () => clearTimeout(timer)
+  }, [prompt, refs, style, pageCount, templateSelection, selectedBrandId, useBrand, flushSave])
+
+  // 输入框与作品解绑，开一份新草稿（已进入策划的作品不再被自动保存改写）
+  const resetDraft = () => {
+    localSeqRef.current += 1
+    draftIdRef.current = null
+    draftRevRef.current = 1
+    setDraftWorkId(null)
+    setPrompt('')
+    setRefs([])
+    setSaveState('idle')
+    setSaveError('')
+  }
+
+  const handleNewWork = async () => {
+    if (hasInput({ text: prompt, refs })) {
+      const ok = await flushSave(prompt, refs, style, pageCount)
+      if (!ok) return
+    }
+    resetDraft()
+    textareaRef.current?.focus()
+  }
+
+  // 上传进素材池拿到摘要：图片默认作原图原样排入，文档带上服务端提取的文字作事实资料
+  const handleAddFiles = async files => {
+    setUploading(true)
+    try {
+      for (const file of files) {
+        try {
+          const { asset } = await uploadNewspicAssetAction(file)
+          const isImage = asset.kind === 'image'
+          setRefs(prev => (prev.some(r => r.hash === asset.hash) ? prev : [...prev, {
+            id: `ref_${asset.hash.slice(0, 12)}`,
+            kind: 'asset',
+            hash: asset.hash,
+            originalName: asset.originalName || file.name,
+            mimeType: asset.mimeType,
+            roles: [isImage ? 'original' : 'content'],
+            ...(asset.extractedText ? { extractedText: asset.extractedText } : {}),
+            ...(asset.parseError ? { parseError: asset.parseError } : {}),
+          }]))
+          if (asset.parseError) toast(`${file.name}：${asset.parseError}`, true)
+        } catch (err) {
+          toast(`${file.name} 上传失败：${err?.message || '请重试'}`, true)
+        }
+      }
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const handleOpenWork = withErrorToast(async item => {
+    const target = workResumeTarget(item)
+    const detail = await openNewspicWork(item.id, { includeRuns: true })
+    if (target === 'composer' && detail?.work) {
+      draftIdRef.current = detail.work.id
+      draftRevRef.current = detail.work.rev
+      setDraftWorkId(detail.work.id)
+      const input = detail.work.input ?? {}
+      setPrompt(input.prompt ?? '')
+      setRefs(input.refs ?? [])
+      setStyle(input.style ?? 'auto')
+      setPageCount(input.pageCount ?? 'auto')
+      setTemplateSelection({ kit: input.kit ?? null, templateId: input.templateId ?? null, templateRevision: input.templateRevision ?? null })
+      if (input.brandId) setSelectedBrandId(input.brandId)
+      setUseBrand(input.useBrand !== false)
+      setState({ activeWorkId: null, activeWork: null, activeWorkRuns: [], activeWorkPushJob: null })
+      homeRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+      textareaRef.current?.focus()
+    }
+  }, '打开作品失败，请重试')
+
+  const expandComposer = () => {
+    homeRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+    setScrollTop(0)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus({ preventScroll: true })
+      el.setSelectionRange(selectionRef.current.start, selectionRef.current.end)
+    })
+  }
+
+  const handleStartGenerate = async mode => {
+    if (!hasInput({ text: prompt, refs }) || submitting) return
+    setSubmitting(true)
+    try {
+      const ok = await flushSave(prompt, refs, style, pageCount)
+      if (!ok || !draftIdRef.current) return
+      const workId = draftIdRef.current
+      const planned = await planNewspicWorkAction({
+        workId,
+        expectedRev: draftRevRef.current,
+        mode,
+        requestId: `${workId}:${draftRevRef.current}:${mode}`,
+      })
+      // 策划已发出/完成：这份输入归这个作品了，输入框换成新草稿，之后的编辑与「新建贴图」不会再用旧修订号改它（否则 409）
+      resetDraft()
+      if (planned?.collab) {
+        await openNewspicWork(workId, { includeRuns: true })
+        return
+      }
+      if (mode !== 'direct') {
+        await openNewspicWork(workId, { includeRuns: true })
+        return
+      }
+      // 渲染请求落地前先显示进度页；它失败时重新读取真实状态（大纲页可重新开始），不会停在「生成中」
+      setState({ activeWorkId: workId, activeWork: { ...planned.work, status: 'generating' }, activeWorkRuns: [], activeWorkPushJob: null })
+      try {
+        await renderNewspicWorkAction({ workId })
+      } catch (err) {
+        await openNewspicWork(workId, { includeRuns: true }).catch(() => {})
+        throw err
+      }
+    } catch (err) {
+      toast(err?.message || '启动生成失败，请重试', true)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  // 必须在下方按 activeTarget 提前 return 之前声明，否则切到进度/大纲/画布时 Hook 数量对不上整页白屏
+  React.useEffect(() => {
+    const root = homeRef.current
+    const target = composerSlotRef.current
+    if (!root || !target || typeof IntersectionObserver === 'undefined') return undefined
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        setComposerOutOfView(!entry?.isIntersecting)
+      },
+      { root, threshold: 0 },
+    )
+    io.observe(target)
+    return () => io.disconnect()
+  }, [activeWorkId])
+
+  const activeTarget = activeWorkId && activeWork ? workResumeTarget(activeWork) : null
+
+  if (activeWorkId && activeWork && activeTarget === 'outline') {
+    return (
+      <div className="ws-newspic-home">
+        <div className="ws-newspic-canvas-bar">
+          <button
+            type="button"
+            className="ws-btn is-ghost"
+            onClick={() => {
+              setState({ activeWorkId: null, activeWork: null, activeWorkRuns: [], activeWorkPushJob: null })
+              void loadNewspicWorks({ includeArchived: true }).catch(() => {})
+            }}
+          >
+            ← 返回贴图作品库
+          </button>
+          <span className="ws-newspic-canvas-title">{activeWork.title || '大纲确认'}</span>
+        </div>
+        <div className="ws-newspic-subshell">
+          <NewspicOutlineEditor
+            outline={activeWork.outline}
+            canUndo={Boolean(activeWork.outlineUndo)}
+            onChange={nextOutline => {
+              setState({ activeWork: { ...activeWork, outline: nextOutline } })
+            }}
+            onUndo={async () => {
+              try {
+                await undoNewspicOutlineAction({ workId: activeWork.id, expectedRev: activeWork.rev })
+                toast('已撤销上次大纲修改')
+              } catch (err) {
+                toast(err?.message || '撤销失败', true)
+              }
+            }}
+            onConfirm={async confirmedOutline => {
+              try {
+                await reviseNewspicOutlineAction({
+                  workId: activeWork.id,
+                  expectedRev: activeWork.rev,
+                  outline: confirmedOutline,
+                })
+                await renderNewspicWorkAction({ workId: activeWork.id })
+              } catch (err) {
+                toast(err?.message || '开始设计失败', true)
+              }
+            }}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  if (activeWorkId && activeWork && (activeTarget === 'progress' || activeWork.status === 'error')) {
+    const activeJob = activeWork.jobs?.active ?? null
+    const pageEntries = Object.entries(activeJob?.pages ?? {})
+    const failedCount = pageEntries.filter(([, meta]) => meta?.state === 'failed').length
+    const completed = activeJob?.completedPages ?? 0
+    const total = activeJob?.totalPages ?? pageEntries.length
+    const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0
+    return (
+      <div className="ws-newspic-home">
+        <div className="ws-newspic-canvas-bar">
+          <button
+            type="button"
+            className="ws-btn is-ghost"
+            onClick={() => {
+              setState({ activeWorkId: null, activeWork: null, activeWorkRuns: [], activeWorkPushJob: null })
+              void loadNewspicWorks({ includeArchived: true }).catch(() => {})
+            }}
+          >
+            ← 返回贴图作品库
+          </button>
+          <span className="ws-newspic-canvas-title">{activeWork.title || '生成进度'}</span>
+        </div>
+        <div className="ws-newspic-subshell">
+          <section className="ws-newspic-progress" aria-label="生成进度">
+            <h2>{activeWork.status === 'generating' ? '正在逐页绘制贴图…' : '部分页面未完成'}</h2>
+            <p className="ws-muted">
+              已完成 {completed} / {total || '?'} 页
+              {failedCount ? `（失败 ${failedCount} 页）` : ''}
+            </p>
+            <div className="ws-newspic-progress-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+              <span style={{ width: `${pct}%` }} />
+            </div>
+            <div className="ws-newspic-actions">
+              {activeWork.status === 'generating' ? (
+                <button
+                  type="button"
+                  className="ws-newspic-cta-secondary"
+                  onClick={() => void cancelWork({ workId: activeWork.id })}
+                >
+                  取消生成
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="ws-newspic-cta-primary"
+                  onClick={() => void retryWork({ workId: activeWork.id })}
+                >
+                  仅补绘失败页
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      </div>
+    )
+  }
+
+  if (activeWorkId && activeWork && activeTarget === 'canvas') {
+    return (
+      <WorkCanvasView
+        work={activeWork}
+        runs={activeWorkRuns}
+        pushJob={activeWorkPushJob}
+        brand={data?.brand}
+        onBack={() => {
+          setState({ activeWorkId: null, activeWork: null, activeWorkRuns: [], activeWorkPushJob: null })
+          void loadNewspicWorks({ includeArchived: true }).catch(() => {})
+        }}
+      />
+    )
+  }
+
+  const mentionTrigger = !mentionDismissed
+    ? matchMentionQuery(prompt, selectionRef.current?.start ?? prompt.length, { composing })
+    : null
+  const mentionCandidates = mentionTrigger
+    ? searchMentionCandidates({
+      query: mentionTrigger.query,
+      attachments: refs,
+      articles: (data?.articles ?? []).filter(a => !a.archivedAt),
+    }).slice(0, 8)
+    : []
+
+  const showFloatingBar = composerOutOfView && shouldCollapseComposer({
+    scrollTop,
+    focused,
+    dragging,
+    composing,
+    hasError: saveState === 'error',
+  })
+  const visibleWorks = filterAndSortWorks(works, { query, sourceKind: sourceFilter, status: statusFilter, sortBy })
+  const activeWorkCount = works.filter(w => !w.archivedAt).length
+  const readyToGenerate = hasInput({ text: prompt, refs }) && !submitting && !uploading
+
+  return (
+    <div
+      ref={homeRef}
+      className="ws-newspic-home"
+      onScroll={event => setScrollTop(event.currentTarget.scrollTop)}
+      onDragEnter={event => {
+        event.preventDefault()
+        dragDepthRef.current += 1
+        setDragging(true)
+      }}
+      onDragOver={event => {
+        event.preventDefault()
+      }}
+      onDragLeave={event => {
+        event.preventDefault()
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+        if (dragDepthRef.current === 0) setDragging(false)
+      }}
+      onDrop={event => {
+        event.preventDefault()
+        dragDepthRef.current = 0
+        setDragging(false)
+        const files = [...(event.dataTransfer?.files ?? [])]
+        if (files.length) void handleAddFiles(files)
+      }}
+    >
+      {showFloatingBar ? (
+        <div className="ws-newspic-quickbar-float">
+          <NewspicQuickbar prompt={prompt} refsCount={refs.length} onExpand={expandComposer} />
+        </div>
+      ) : null}
+
+      <div className="ws-newspic-shell">
+        <EditorialMasthead
+          title="贴图"
+          drag
+          meta={(
+            <span>
+              一句话、截图或备稿资料，直接排成 3:4 公众号贴图
+              {activeWorkCount > 0 ? ` · 共 ${activeWorkCount} 套作品` : ''}
+            </span>
+          )}
+          actions={draftWorkId ? (
+            <button type="button" className="ws-newspic-cta-secondary" onClick={() => void handleNewWork()}>
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M8 3V13M3 8H13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+              <span>新建贴图</span>
+            </button>
+          ) : null}
+        />
+
+        <div ref={composerSlotRef} className="ws-newspic-composer-slot">
+          <NewspicComposer
+            prompt={prompt}
+            onPromptChange={val => { setMentionDismissed(false); setPrompt(val) }}
+            refs={refs}
+            onAddFiles={files => void handleAddFiles(files)}
+            onRemoveRef={id => setRefs(prev => prev.filter(r => r.id !== id))}
+            uploading={uploading}
+            dragging={dragging}
+            pageCount={pageCount}
+            onPageCountChange={setPageCount}
+            collapsed={false}
+            onExpand={expandComposer}
+            saveState={saveState}
+            saveError={saveError}
+            onRetrySave={() => void flushSave(prompt, refs, style, pageCount)}
+            textareaRef={textareaRef}
+            selectionRef={selectionRef}
+            onFocusChange={setFocused}
+            onComposingChange={setComposing}
+            showSample={works.length === 0}
+            brandSlot={(
+              <NewspicBrandSelector
+                profiles={brands}
+                selectedBrandId={selectedBrandId}
+                useBrand={useBrand}
+                onSelectBrand={setSelectedBrandId}
+                onToggleUseBrand={setUseBrand}
+              />
+            )}
+            extraSlot={(
+              <>
+                <MaterialMentionsMenu
+                  open={Boolean(mentionTrigger && mentionCandidates.length)}
+                  candidates={mentionCandidates}
+                  onClose={() => setMentionDismissed(true)}
+                  onSelect={item => {
+                    const inserted = insertMentionToken(prompt, mentionTrigger, item)
+                    setPrompt(inserted.text)
+                    setRefs(prev => (prev.some(r => r.id === item.id) ? prev : [...prev, { id: item.id, kind: item.kind, originalName: item.label, roles: ['content'] }]))
+                    setMentionDismissed(true)
+                  }}
+                />
+                <NewspicTemplatesStrip
+                  builtInKits={BUILTIN_TEMPLATE_KITS}
+                  personalTemplates={personalTemplates}
+                  selection={templateSelection}
+                  onSelect={next => {
+                    setTemplateSelection(next)
+                    setStyle(next.kit || 'auto')
+                  }}
+                />
+              </>
+            )}
+            actionsSlot={(
+              <>
+                <button
+                  type="button"
+                  className="ws-newspic-cta-secondary"
+                  disabled={!readyToGenerate}
+                  onClick={() => void handleStartGenerate('review')}
+                >
+                  先看大纲
+                </button>
+                <button
+                  type="button"
+                  className="ws-newspic-cta-primary"
+                  disabled={!readyToGenerate}
+                  onClick={() => void handleStartGenerate('direct')}
+                >
+                  <span>{submitting ? '正在启动…' : '直接生成'}</span>
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M3.5 8H12.5M9 4.5L12.5 8L9 11.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </button>
+              </>
+            )}
+          />
+        </div>
+
+        <NewspicGallery
+          works={visibleWorks}
+          allWorks={works}
+          brand={data?.brand ?? null}
+          loading={loading}
+          query={query}
+          onQueryChange={setQuery}
+          sourceFilter={sourceFilter}
+          onSourceFilterChange={setSourceFilter}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          sortBy={sortBy}
+          onSortByChange={setSortBy}
+          onOpenWork={handleOpenWork}
+          onCopyWork={copyWork}
+          onArchiveWork={archiveWork}
+          onRestoreWork={restoreWork}
+        />
+      </div>
+    </div>
+  )
+}

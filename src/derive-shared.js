@@ -254,6 +254,11 @@ export function parseDataImageUri(dataUrl) {
   return { mediaType, data: match[2] }
 }
 
+// 独立贴图内容寻址素材地址（newspicAssetUrl 带前导斜杠）；只放行严格的 sha256 形态
+const NEWSPIC_ASSET_URL_RE = /^\/wechat-studio\/newspic\/assets\?hash=[a-f0-9]{64}$/
+// 受控原图与品牌固定元素的护图标记：导出与推送前依赖它们做缺图阻断
+const NEWSPIC_GUARD_ATTR_RE = /^data-(?:trusted-original|fixed-brand|page-id|asset-id)$/
+
 export function sanitizeCardImageUrl(url) {
   if (typeof url !== 'string') return ''
   const s = url.trim()
@@ -262,6 +267,7 @@ export function sanitizeCardImageUrl(url) {
     s.startsWith('https://') ||
     /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(s) ||
     s.startsWith('wechat-studio/') ||
+    NEWSPIC_ASSET_URL_RE.test(s) ||
     s.startsWith('blob:') ||
     /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s)
   ) {
@@ -420,8 +426,12 @@ export function sanitizeXhsCardHtml(rawHtml) {
     }
   }
 
-  // 严格标签与属性白名单重写
-  s = s.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*?)?(\/?)>/g, (full, slash, tagName, rawAttrs = '', selfClose = '') => {
+  // 严格标签与属性白名单重写。按浏览器的切分规则：标签名读到空白、/ 或 > 为止，属性之间也可用 / 分隔
+  // （否则 <img/src=x/onerror=…> 这类写法整段漏过白名单）。不构成标签的 < 一律转义：
+  // 单遍替换里删掉非法标签后，前后文字（如 <im<x>g …>）就拼不出新标签。
+  s = s.replace(/<(\/?)([a-zA-Z][^\s/>]*)([^>]*)>|</g, (full, slash, tagName, rawAttrs = '') => {
+    if (tagName === undefined) return '&lt;'
+    const selfClose = /\/\s*$/.test(rawAttrs) ? '/' : ''
     const lowerTag = tagName.toLowerCase()
     if (!ALLOWED_HTML_TAGS.has(lowerTag)) return ''
     const emitTag = SVG_CANONICAL_TAGS[lowerTag] || lowerTag
@@ -435,7 +445,7 @@ export function sanitizeXhsCardHtml(rawHtml) {
       const lowerAttr = attrName.toLowerCase()
       const val = m[2] ?? m[3] ?? m[4] ?? ''
       if (lowerAttr.startsWith('on')) continue
-      const allowed = ALLOWED_HTML_ATTRS.has(lowerAttr) || /^data-(?:xhs|img)-[a-z0-9-]+$/i.test(lowerAttr)
+      const allowed = ALLOWED_HTML_ATTRS.has(lowerAttr) || /^data-(?:xhs|img)-[a-z0-9-]+$/i.test(lowerAttr) || NEWSPIC_GUARD_ATTR_RE.test(lowerAttr)
       if (!allowed) continue
 
       if (lowerAttr === 'src') {

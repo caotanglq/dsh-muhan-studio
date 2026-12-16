@@ -14,6 +14,9 @@ import { COVER_STYLES } from './cover-styles.js'
 import { listCoverStyles, resolveCoverReferenceImage, resolveCoverStyle } from './custom-cover-styles.js'
 import { coverPrompt, generateCoverImage, readCover, saveCover } from './cover.js'
 import { applyXhsDerivative, articleSourceHash, extractArticleImages, generateDerivative, prepareDerivePrompt, recordXhsNewspicPush, selectXhsRun, syncActiveXhsRun, xhsRunsView } from './derive.js'
+import { resolveMigratedWorkForArticle, saveNewspicRun, selectNewspicRun } from './newspic-service.js'
+import { workPublicationsOf } from './newspic-delivery.js'
+import { NewspicStore } from './newspic-store.js'
 import { toPortableMarkdown } from './derive-markdown.js'
 import { DERIVE_LIMITS, MARKDOWN_TARGETS, THREAD_VARIANTS, computeNewspicCardKey, normalizeXhsTweaks, threadClipboardText, xhsClipboardText, xhsNewspicContent } from './derive-shared.js'
 import { XHS_DESIGN_STYLE_OPTIONS, isStandardShanshui, resolveXhsDesignPromptOption, resolveXhsStyleKit } from './xhs-style-kits.js'
@@ -21,6 +24,7 @@ import { exportXhsDeckToDir } from './xhs-cli-export.js'
 import { DEFAULT_XHS_TWEAKS, XHS_STYLE_PRESETS } from '../client/xhs-card-html.js'
 import { XHS_DECOR_PRESETS, XHS_DECOR_SCOPES } from '../client/xhs-card-decor.js'
 import { buildInsights, importData, INSIGHTS_EMPTY } from './insights.js'
+import { alignDuplicateTendencyKeys } from './newspic-insights.js'
 import { checkBanner, detectionText, renderLayout, renderSvgCard, renderWechatHtml, resolveLayoutPreferences, STYLES, SVG_CARD_KINDS, THEMES } from './layout.js'
 import { analyzeSyntaxMetrics } from './syntax-metrics.js'
 import { MAX_WECHAT_TITLE, runPreflight } from './preflight.js'
@@ -618,8 +622,8 @@ async function handleInsights(argv, io) {
     const dataDir = resolveDataDir(values, io.env)
     const store = new Store(dataDir)
     const insightsStore = new JsonStore(dataDir, { file: 'insights.json', empty: INSIGHTS_EMPTY })
-    const [insights, state] = await Promise.all([insightsStore.read(), store.read()])
-    const summary = buildInsights(insights, state.articles, range)
+    const [insights, state, workPublications] = await Promise.all([insightsStore.read(), store.read(), workPublicationsOf(new NewspicStore(dataDir))])
+    const summary = buildInsights(insights, state.articles, range, { workPublications })
     const hasData = Boolean(summary.hasData)
     return emitSuccess(io, values.json, { range, hasData, summary }, hasData ? JSON.stringify(summary, null, 2) : '还没有导入公众号后台数据。')
   }
@@ -644,6 +648,7 @@ async function handleInsights(argv, io) {
     const insightsStore = new JsonStore(dataDir, { file: 'insights.json', empty: INSIGHTS_EMPTY })
     await insightsStore.update(state => {
       if (parsed.kind !== 'detail') {
+        if (parsed.kind === 'tendency') parsed.articles = alignDuplicateTendencyKeys(state.tendency?.articles, parsed.articles)
         state[parsed.kind] = parsed
         return
       }
@@ -652,8 +657,8 @@ async function handleInsights(argv, io) {
       if (existing?.topic) parsed.topic = existing.topic
       state.details = [...(state.details ?? []).filter(detail => detail.key !== parsed.key), parsed]
     })
-    const [insights, state] = await Promise.all([insightsStore.read(), store.read()])
-    const summary = buildInsights(insights, state.articles, range)
+    const [insights, state, workPublications] = await Promise.all([insightsStore.read(), store.read(), workPublicationsOf(new NewspicStore(dataDir))])
+    const summary = buildInsights(insights, state.articles, range, { workPublications })
     return emitSuccess(io, values.json, { importedKind: parsed.kind, range, summary }, `已导入复盘数据（类型：${parsed.kind}）。`)
   }
   throw new UsageError(`未知的 insights 子命令：${action}（支持 import、summary）`)
@@ -1682,6 +1687,7 @@ async function handleDeriveXhs(rest, io, secrets) {
         author: settings.author || '',
         tweaks: record.payload.tweaks || {},
         outDir: values['out-dir'],
+        root: dataDir,
         renderPng: !values['no-png'],
         env: io.env,
       })
@@ -1706,15 +1712,26 @@ async function handleDeriveXhs(rest, io, secrets) {
     }, human)
   }
 
-  // 子动作：查看小红书多版本历史记录
+  // 子动作：查看小红书多版本历史记录（兼容文章 ID 与独立贴图作品 ID）
   if (positionals[0] === 'history') {
-    const usage = '用法：wechat-studio derive xhs history <articleId>'
+    const usage = '用法：wechat-studio derive xhs history <articleId|workId>'
     const id = positionals[1]
     if (!id) throw new UsageError(usage)
     const state = await store.read()
     const article = state.articles.find(a => a.id === id)
-    if (!article) throw Object.assign(new Error(`找不到稿件：${id}`), { status: 404 })
-    const runs = xhsRunsView(article)
+    let migrated = article ? await resolveMigratedWorkForArticle({ store, articleId: id }) : null
+    if (!article) {
+      const ns = new NewspicStore(dataDir)
+      try {
+        migrated = await ns.get(id, { includeRuns: true })
+      } catch (err) {
+        if (err?.status === 404) throw Object.assign(new Error(`找不到稿件或贴图作品：${id}`), { status: 404 })
+        throw err
+      }
+    }
+    const runs = migrated?.runs?.length
+      ? migrated.runs.map(run => ({ ...run, active: run.id === migrated.activeRunId, cardCount: run.payload?.cards?.length ?? 0 }))
+      : xhsRunsView(article)
     const summaryRuns = runs.map((run, idx) => ({
       index: idx + 1,
       id: run.id,
@@ -1738,13 +1755,34 @@ async function handleDeriveXhs(rest, io, secrets) {
     return emitSuccess(io, values.json, { id, count: summaryRuns.length, runs: summaryRuns }, human)
   }
 
-  // 子动作：切换当前激活的小红书历史版本
+  // 子动作：切换当前激活的小红书历史版本（兼容文章 ID 与独立贴图作品 ID）
   if (positionals[0] === 'use') {
-    const usage = '用法：wechat-studio derive xhs use <articleId> <runId>'
+    const usage = '用法：wechat-studio derive xhs use <articleId|workId> <runId>'
     const id = positionals[1]
     const runId = positionals[2]
     if (!id || !runId) throw new UsageError(usage)
+    const state = await store.read()
+    const hasArticle = state.articles.some(a => a.id === id)
+    if (!hasArticle) {
+      const ns = new NewspicStore(dataDir)
+      const res = await selectNewspicRun({ newspicStore: ns, store, workId: id, allowUnchecked: true, runId })
+      const selected = res.run
+      const human = `已将贴图作品 ${id} 的当前版本切换为 ${selected.id}（${selected.styleLabel || '默认风格'} · 《${selected.payload?.title || '未命名'}》）。`
+      return emitSuccess(io, values.json, {
+        id,
+        runId: selected.id,
+        styleId: selected.styleId,
+        styleLabel: selected.styleLabel,
+        title: selected.payload?.title || '',
+      }, human)
+    }
     const selected = await selectXhsRun(store, { id, runId })
+    const migrated = await resolveMigratedWorkForArticle({ store, articleId: id })
+    if (migrated) {
+      await selectNewspicRun({ store, workId: migrated.id, allowUnchecked: true, runId }).catch(err => {
+        console.warn('[wechat-studio] cli selectNewspicRun sync failed:', err?.message)
+      })
+    }
     const human = `已将稿件 ${id} 的当前小红书版本切换为 ${selected.id}（${selected.styleLabel} · 《${selected.payload?.title || '未命名'}》）。`
     return emitSuccess(io, values.json, {
       id,
@@ -1755,24 +1793,35 @@ async function handleDeriveXhs(rest, io, secrets) {
     }, human)
   }
 
-  // 子动作：零模型成本重新渲染已有小红书卡片（支持 --run <runId> 与换配色/换背景氛围装饰）
+  // 子动作：零模型成本重新渲染已有小红书卡片（支持文章 ID 与独立贴图作品 ID）
   if (positionals[0] === 'render') {
-    const usage = '用法：wechat-studio derive xhs render <articleId> --out-dir <dir> [--run <runId>] [--theme <preset>] [--decor <preset>] [--decor-scope <scope>] [--no-png]'
+    const usage = '用法：wechat-studio derive xhs render <articleId|workId> --out-dir <dir> [--run <runId>] [--theme <preset>] [--decor <preset>] [--decor-scope <scope>] [--no-png]'
     const id = positionals[1]
     if (!id || !values['out-dir']) throw new UsageError(usage)
     const state = await store.read()
     const article = state.articles.find(a => a.id === id)
-    if (!article) throw Object.assign(new Error(`找不到稿件：${id}`), { status: 404 })
     const requestedRunId = typeof values.run === 'string' ? values.run.trim() : ''
-    const runs = xhsRunsView(article)
+    let migrated = article ? await resolveMigratedWorkForArticle({ store, articleId: id }) : null
+    if (!article) {
+      const ns = new NewspicStore(dataDir)
+      try {
+        migrated = await ns.get(id, { includeRuns: true })
+      } catch (err) {
+        if (err?.status === 404) throw Object.assign(new Error(`找不到稿件或贴图作品：${id}`), { status: 404 })
+        throw err
+      }
+    }
+    const runs = migrated?.runs?.length
+      ? migrated.runs.map(run => ({ ...run, active: run.id === migrated.activeRunId, cardCount: run.payload?.cards?.length ?? 0 }))
+      : xhsRunsView(article)
     const existing = requestedRunId
       ? runs.find(run => run.id === requestedRunId)
-      : article.derivatives?.xhs
+      : (migrated ? (runs.find(r => r.active) ?? runs.at(-1)) : article?.derivatives?.xhs)
     if (!existing?.payload?.cards?.length) {
       throw Object.assign(
         new Error(requestedRunId
-          ? `稿件 ${id} 中找不到小红书版本 ${requestedRunId}。`
-          : `稿件 ${id} 还没有已生成的小红书图文，请先运行 derive xhs 生成。`),
+          ? `${id} 中找不到小红书版本 ${requestedRunId}。`
+          : `${id} 还没有已生成的小红书图文，请先生成。`),
         { status: 404 },
       )
     }
@@ -1780,20 +1829,31 @@ async function handleDeriveXhs(rest, io, secrets) {
     if (tweakOverrides) {
       const mergedTweaks = normalizeXhsTweaks({ ...(existing.payload.tweaks || {}), ...tweakOverrides })
       nextPayload = { ...existing.payload, tweaks: mergedTweaks }
-      await store.update(s => {
-        const target = s.articles.find(a => a.id === id)
-        if (!target) return
-        if (requestedRunId && Array.isArray(target.xhsRuns)) {
-          const runItem = target.xhsRuns.find(r => r.id === requestedRunId)
-          if (runItem?.payload) runItem.payload.tweaks = mergedTweaks
-          if (target.derivatives?.xhs?.id === requestedRunId && target.derivatives.xhs.payload) {
+      if (article) {
+        await store.update(s => {
+          const target = s.articles.find(a => a.id === id)
+          if (!target) return
+          if (requestedRunId && Array.isArray(target.xhsRuns)) {
+            const runItem = target.xhsRuns.find(r => r.id === requestedRunId)
+            if (runItem?.payload) runItem.payload.tweaks = mergedTweaks
+            if (target.derivatives?.xhs?.id === requestedRunId && target.derivatives.xhs.payload) {
+              target.derivatives.xhs.payload.tweaks = mergedTweaks
+            }
+          } else if (target.derivatives?.xhs?.payload) {
             target.derivatives.xhs.payload.tweaks = mergedTweaks
+            syncActiveXhsRun(target)
           }
-        } else if (target.derivatives?.xhs?.payload) {
-          target.derivatives.xhs.payload.tweaks = mergedTweaks
-          syncActiveXhsRun(target)
-        }
-      })
+        })
+      }
+      if (migrated && existing?.id) {
+        await saveNewspicRun({
+          store,
+          workId: migrated.id,
+          allowUnchecked: true,
+          run: { ...existing, payload: nextPayload },
+          setActive: false,
+        }).catch(err => console.warn('[wechat-studio] cli render saveNewspicRun failed:', err?.message))
+      }
     }
     const settings = await readSettings(dataDir)
     const exported = await exportXhsDeckToDir({
@@ -1801,6 +1861,7 @@ async function handleDeriveXhs(rest, io, secrets) {
       author: settings.author || '',
       tweaks: nextPayload.tweaks || {},
       outDir: values['out-dir'],
+      root: dataDir,
       renderPng: !values['no-png'],
       env: io.env,
     })
@@ -1921,6 +1982,7 @@ async function handleDeriveXhs(rest, io, secrets) {
         author: deckAuthor,
         tweaks: nextPayload.tweaks || {},
         outDir: targetOutDir,
+        root: dataDir,
         renderPng: true,
         env: io.env,
       })
@@ -2256,6 +2318,7 @@ async function handleDeriveXhs(rest, io, secrets) {
       author: settings.author || '',
       tweaks: finalPayload.tweaks || {},
       outDir: values['out-dir'],
+      root: dataDir,
       renderPng: !values['no-png'],
       env: io.env,
     })

@@ -110,7 +110,7 @@ async function boot() {
     },
     onDisconnectGDrive: config => disconnectChromeGDrive({ config }),
     onRestored: async () => {
-      engine.invalidateCaches({ restored: true })
+      await engine.invalidateCaches({ restored: true })
       await engine.ctx.refresh()
     },
   })
@@ -145,7 +145,7 @@ async function boot() {
       restoring += 1
       try {
         const out = await restoreWorkspaceBackup(await bytesOf(file), { vfs, providerStore, allowSecrets, isBusy: () => hasAnyActiveJobLeaseSync('/workspace') }) // broadcasts to other windows
-        engine.invalidateCaches({ restored: true })
+        await engine.invalidateCaches({ restored: true })
         await engine.ctx.refresh()
         return out
       } finally {
@@ -211,7 +211,8 @@ async function boot() {
   }, true)
 
   await waitForServiceWorkerReady(navigator.serviceWorker, { timeoutMs: 1500 })
-  await engine.seedOnboarding(chrome.storage.local).catch(err => console.warn('示例稿初始化失败', err))
+  const targetModule = new URLSearchParams(location.search).get('module') || ''
+  await engine.seedOnboarding(chrome.storage.local, { skipIfTargetModule: targetModule }).catch(err => console.warn('示例稿初始化失败', err))
 }
 
 function Shell() {
