@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { renderFragment, renderPage, STYLES } from '../vendor/layout/layout.js'
 import { build, checkSpec } from '../vendor/layout/banner.js'
 
-// 期望值由原 Python 版 layout.py / banner.py 生成，JS 引擎必须逐字节一致
+// 页面输出与当前已确认基准一致（关注卡表格按公众号兼容性做了有意差异）；横幅输出与原 Python 版逐字节一致
 const dir = new URL('./fixtures/layout-golden/', import.meta.url)
 const expected = JSON.parse(await readFile(new URL('expected.json', dir), 'utf8'))
 const sha256 = s => createHash('sha256').update(s).digest('hex')

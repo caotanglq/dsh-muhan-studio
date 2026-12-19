@@ -502,20 +502,21 @@ function authorCard(T, meta) {
   if (ART_ST.includes(T.st)) return artAuthor(T, meta)
   if (NEW_ST.includes(T.st)) return xAuthor(T, meta)
   if (T.st === 'neo') {
-    return `<section style="margin:52px 0 16px;padding:22px;border:1px solid ${T.tint};border-radius:18px;background:#FFFFFF;box-shadow:0 12px 32px rgba(17,24,39,0.07);display:flex;align-items:center;">`
-      + `<section style="flex-shrink:0;width:72px;height:72px;border-radius:50%;background:${T.tint};overflow:hidden;margin-right:16px;"><img src="GIF_URL_HERE" style="display:block;width:72px;height:72px;"/></section>`
-      + `<section style="flex:1;"><p style="margin:0;font-size:17px;font-weight:900;color:${INK};">${esc(get(meta, 'author', AUTHOR))}</p>`
+    return `<table role="presentation" style="width:100%;margin:52px 0 0;border-collapse:separate;border-spacing:0;border:1px solid ${T.tint};border-radius:18px;background:#FFFFFF;box-shadow:0 12px 32px rgba(17,24,39,0.07);"><tbody><tr>`
+      + `<td width="72" valign="middle" style="width:72px;vertical-align:middle;padding:22px 16px 22px 22px;"><img src="GIF_URL_HERE" style="display:block;width:72px;height:72px;border-radius:50%;object-fit:cover;background:${T.tint};"/></td>`
+      + `<td valign="middle" style="vertical-align:middle;padding:22px 22px 22px 0;"><p style="margin:0;font-size:17px;font-weight:900;color:${INK};">${esc(get(meta, 'author', AUTHOR))}</p>`
       + `<p style="margin:4px 0 0;font-size:13px;line-height:1.7;color:${GRAY};">${esc(get(meta, 'slogan', SLOGAN))}</p>`
-      + `<p style="margin:10px 0 0;line-height:1;"><span style="display:inline-block;color:${T.main};font-size:12px;font-weight:800;letter-spacing:0.5px;padding:5px 12px;border-radius:20px;border:1px solid ${T.line};">${esc(get(meta, 'outro_cta', CTA))}</span></p></section></section>`
+      + `<p style="margin:10px 0 0;line-height:1;"><span style="display:inline-block;color:${T.main};font-size:12px;font-weight:800;letter-spacing:0.5px;padding:5px 12px;border-radius:20px;border:1px solid ${T.line};">${esc(get(meta, 'outro_cta', CTA))}</span></p></td></tr></tbody></table>`
   }
-  const box = ['min', 'mag'].includes(T.st)
-    ? `margin:48px 0 12px;padding:20px 0 0;border-top:1px solid ${INK};`
-    : `margin:48px 0 12px;padding:20px;border-radius:${Math.max(T.r, 6) + 2}px;background:${T.soft};border:1px solid ${T.tint};`
-  return `<section style="${box}display:flex;align-items:center;">`
-    + `<section style="flex-shrink:0;width:72px;height:72px;border-radius:50%;background:${T.tint};overflow:hidden;margin-right:16px;"><img src="GIF_URL_HERE" style="display:block;width:72px;height:72px;"/></section>`
-    + `<section style="flex:1;"><p style="margin:0;font-size:17px;font-weight:800;color:${INK};">${esc(get(meta, 'author', AUTHOR))}</p>`
+  const minimal = ['min', 'mag'].includes(T.st)
+  const box = minimal
+    ? `border-top:1px solid ${INK};`
+    : `border-radius:${Math.max(T.r, 6) + 2}px;background:${T.soft};border:1px solid ${T.tint};`
+  return `<table role="presentation" style="width:100%;margin:48px 0 0;border-collapse:separate;border-spacing:0;${box}"><tbody><tr>`
+    + `<td width="72" valign="middle" style="width:72px;vertical-align:middle;padding:${minimal ? '20px 16px 0 0' : '20px 16px 20px 20px'};"><img src="GIF_URL_HERE" style="display:block;width:72px;height:72px;border-radius:50%;object-fit:cover;background:${T.tint};"/></td>`
+    + `<td valign="middle" style="vertical-align:middle;padding:${minimal ? '20px 0 0' : '20px 20px 20px 0'};"><p style="margin:0;font-size:17px;font-weight:800;color:${INK};">${esc(get(meta, 'author', AUTHOR))}</p>`
     + `<p style="margin:4px 0 0;font-size:13px;line-height:1.7;color:${GRAY};">${esc(get(meta, 'slogan', SLOGAN))}</p>`
-    + `<p style="margin:8px 0 0;font-size:13px;font-weight:700;color:${T.main};">${esc(get(meta, 'outro_cta', CTA))}</p></section></section>`
+    + `<p style="margin:8px 0 0;font-size:13px;font-weight:700;color:${T.main};">${esc(get(meta, 'outro_cta', CTA))}</p></td></tr></tbody></table>`
 }
 
 function notesBlock(notes, T) {
@@ -777,11 +778,11 @@ function xAuthor(T, meta) {
     bento: `border-radius:24px;background:${T.soft};`, dark: `border-radius:16px;background:${DK_PANEL};border:1px solid ${DK_BORDER};`,
   }[st]
   const [c1, c2, c3, av] = st === 'dark' ? ['#FFFFFF', '#8B95A3', T.line, '#232A35'] : ['#1F1F1F', '#78716C', T.main, T.tint]
-  return `<section style="margin:48px 0 12px;padding:20px;${box}display:flex;align-items:center;">`
-    + `<section style="flex-shrink:0;width:72px;height:72px;border-radius:50%;background:${av};overflow:hidden;margin-right:16px;"><img src="GIF_URL_HERE" style="display:block;width:72px;height:72px;"/></section>`
-    + `<section style="flex:1;"><p style="margin:0;font-size:17px;font-weight:800;color:${c1};">${esc(get(meta, 'author', AUTHOR))}</p>`
+  return `<table role="presentation" style="width:100%;margin:48px 0 0;border-collapse:separate;border-spacing:0;${box}"><tbody><tr>`
+    + `<td width="72" valign="middle" style="width:72px;vertical-align:middle;padding:20px 16px 20px 20px;"><img src="GIF_URL_HERE" style="display:block;width:72px;height:72px;border-radius:50%;object-fit:cover;background:${av};"/></td>`
+    + `<td valign="middle" style="vertical-align:middle;padding:20px 20px 20px 0;"><p style="margin:0;font-size:17px;font-weight:800;color:${c1};">${esc(get(meta, 'author', AUTHOR))}</p>`
     + `<p style="margin:4px 0 0;font-size:13px;line-height:1.7;color:${c2};">${esc(get(meta, 'slogan', SLOGAN))}</p>`
-    + `<p style="margin:8px 0 0;font-size:13px;font-weight:700;color:${c3};">${esc(get(meta, 'outro_cta', CTA))}</p></section></section>`
+    + `<p style="margin:8px 0 0;font-size:13px;font-weight:700;color:${c3};">${esc(get(meta, 'outro_cta', CTA))}</p></td></tr></tbody></table>`
 }
 
 /** 暗夜：没写分支的组件（正文列表、表格、图注、小标题等）在深色底上要换成浅色字。SVG 里的颜色不动 */
@@ -1177,11 +1178,12 @@ function artAuthor(T, meta) {
     song: { outer: `padding:4px;border:1.5px solid ${M};background:#FAF7F0;`, inner: `padding:18px;border:1px solid ${L};background:#FFFFFF;`, c1: '#1F1B18', c2: '#585046', c3: M, av: T.tint, font: `font-family:${SERIF_CN};` },
     noir: { outer: `border:1px solid ${NOIR_BORDER};border-left:2.5px solid ${NOIR_GOLD};border-radius:4px;background:${NOIR_PANEL};`, inner: 'padding:20px;', c1: NOIR_INK, c2: NOIR_MUTE, c3: NOIR_GOLD, av: '#26221E', font: `font-family:${SERIF_CN};` },
   }[st]
-  return `<section style="margin:50px 0 14px;${cfg.outer}"><section style="${cfg.inner}display:flex;align-items:center;">`
-    + `<section style="flex-shrink:0;width:72px;height:72px;border-radius:50%;background:${cfg.av};overflow:hidden;margin-right:16px;"><img src="GIF_URL_HERE" style="display:block;width:72px;height:72px;"/></section>`
-    + `<section style="flex:1;"><p style="margin:0;font-size:17px;font-weight:800;color:${cfg.c1};${cfg.font}">${name}</p>`
+  return `<table role="presentation" style="width:100%;margin:50px 0 14px;border-collapse:separate;border-spacing:0;"><tbody><tr><td style="${cfg.outer}padding:5px;">`
+    + `<table role="presentation" style="width:100%;border-collapse:separate;border-spacing:0;${cfg.inner}"><tbody><tr>`
+    + `<td width="72" valign="middle" style="width:72px;vertical-align:middle;padding:0 16px 0 0;"><img src="GIF_URL_HERE" style="display:block;width:72px;height:72px;border-radius:50%;object-fit:cover;background:${cfg.av};"/></td>`
+    + `<td valign="middle" style="vertical-align:middle;"><p style="margin:0;font-size:17px;font-weight:800;color:${cfg.c1};${cfg.font}">${name}</p>`
     + `<p style="margin:4px 0 0;font-size:13px;line-height:1.7;color:${cfg.c2};">${slogan}</p>`
-    + `<p style="margin:8px 0 0;font-size:13px;font-weight:700;color:${cfg.c3};">${cta}</p></section></section></section>`
+    + `<p style="margin:8px 0 0;font-size:13px;font-weight:700;color:${cfg.c3};">${cta}</p></td></tr></tbody></table></td></tr></tbody></table>`
 }
 
 /** 黑金：没写分支的组件（参考链接、视频占位、虚线滑动卡等）在暖黑曜石底上换成象牙白字。SVG 不动 */
