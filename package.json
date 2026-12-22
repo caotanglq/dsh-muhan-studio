@@ -64,7 +64,7 @@
     "prepare": "npm run build"
   },
   "devDependencies": {
-    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
     "buffer": "^6.0.3",
     "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.2.9",
