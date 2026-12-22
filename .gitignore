@@ -12,3 +12,9 @@ dist-chrome.zip
 dist-obsidian/
 .worktrees/
 .superpowers/
+.dev-shots/
+scripts/preview-live.mjs
+公众号配置.txt
+.env
+.env.*
+!.env.example

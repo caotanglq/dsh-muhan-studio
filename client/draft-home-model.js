@@ -12,9 +12,9 @@ export function isDraftReady(draft) {
   return Boolean(r && r.total > 0 && r.done >= r.total)
 }
 
-/** 仅已归档的稿件允许永久删除；未归档稿件严禁直接删除。 */
+/** 稿件可直接永久删除（删除前有确认弹窗）；归档只是收起，不再是删除前置条件。 */
 export function canDeleteDraft(draft) {
-  return Boolean(draft?.archivedAt)
+  return Boolean(draft?.id)
 }
 
 export const HOME_TABS = [['active', '进行中'], ['published', '已发布'], ['archived', '已归档']]

@@ -29,6 +29,7 @@ import {
   validateXhsPrompt,
 } from './derive-shared.js'
 import { feishuImageUrls, markdownImageDestinations } from './markdown-images.js'
+import { isLocalImageUrl } from './local-image-url.js'
 import { QRCODE_RESERVE_PX, resolveBrandElementsForPage } from './newspic-brand.js'
 import { readSettings } from './settings.js'
 import { readStyleState } from './writing-style.js'
@@ -106,7 +107,7 @@ export function extractArticleImages(article) {
   const feishu = new Set(feishuImageUrls(article.blocks ?? []))
   for (const block of article.blocks ?? []) {
     for (const img of markdownImageDestinations(block?.text ?? '')) {
-      if (img.src.startsWith('https://') && !feishu.has(img.src)) {
+      if ((img.src.startsWith('https://') || isLocalImageUrl(img.src)) && !feishu.has(img.src)) {
         push(img.src, img.caption || '正文图片', 'inline')
       }
     }

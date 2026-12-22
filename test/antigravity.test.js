@@ -24,7 +24,7 @@ test('Antigravity 插件清单、MCP 配置与规则文件合法且与 package.j
   const mcp = JSON.parse(readFileSync(join(ROOT, 'mcp_config.json'), 'utf8'))
 
   assert.equal(plugin.name, 'wechat-studio')
-  assert.equal(plugin.author?.name, '林月半子')
+  assert.equal(plugin.author?.name, '草堂')
   assert.equal(plugin.version, pkg.version)
   assert.equal(plugin.logo, 'icon.svg')
   assert.ok(existsSync(join(ROOT, plugin.logo)), 'logo file must exist')

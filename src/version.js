@@ -1,6 +1,6 @@
 const VERSION_URLS = [
-  'https://registry.npmjs.org/dsh-wechat-studio/latest',
-  'https://registry.npmmirror.com/dsh-wechat-studio/latest',
+  'https://registry.npmjs.org/dsh-muhan-studio/latest',
+  'https://registry.npmmirror.com/dsh-muhan-studio/latest',
 ]
 
 const CACHE_TTL_MS = 60 * 60 * 1000

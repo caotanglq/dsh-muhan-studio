@@ -381,7 +381,8 @@ export class Pipeline {
       const body = toMarkdown(article).slice(0, 30000)
       const ask = async user => normalizeSpec(extractJson(await callModel(this.ctx, { system, user, task: 'banner', maxTokens: 3000 })), style)
       let spec = await ask(body)
-      if (!spec) throw new Error('模型没有给出可用的横幅规格')
+      if (!spec) spec = await ask(`${body}\n\n# 上一次输出无法解析\n请只输出一个 JSON 对象，不要解释、不要代码围栏，结构必须包含 "${style}" 字段。`)
+      if (!spec) throw new Error('模型没有给出可用的横幅规格，请重试或换一个横幅风格')
       let warnings = await checkBanner(spec)
       if (warnings.length) {
         const retry = await ask(`${body}\n\n# 你上一次写的规格\n${JSON.stringify(spec)}\n\n# 横幅脚本检查出的问题，逐条改掉，其余不动\n${warnings.map(w => `- ${w}`).join('\n')}`)

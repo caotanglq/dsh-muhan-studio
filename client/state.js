@@ -16,7 +16,7 @@ export function countCurrentParagraphDrafts(blocks, drafts) {
   return blocks.filter(block => drafts.has(block.id)).length
 }
 
-let snap = { data: null, error: null, view: 'paper', paperHome: true, dialog: null, confirmDialog: null, manualCopy: null, colophonModal: null, collabDialog: null, collabWatch: null, toast: null, editing: null, layout: null, deriveDrafts: {}, dismissedXhsErrors: {}, pending: null, chatOpen: true, chatDraftSeed: null, bannerTried: {}, module: 'paper', skills: null, style: null, styleWizardStep: 1, styleWizardReturnTo: null, newDialogDraft: null, settings: null, update: null, cloudBanner: null, cloudBannerDismissed: false, cloudBannerBusy: false, cloudStatus: null, cloudSyncResult: null, cloudPendingAction: null, insights: null, insightsRange: 'all', insightsError: null, insightsRulePreview: null, svgCardCandidate: null, coverStyles: null, customCoverWizard: { open: false, mode: 'create', styleId: null, returnTo: null, draftSession: null }, selectedCoverStyleId: null, inlineStyles: null, customInlineWizard: { open: false, mode: 'create', styleId: null, returnTo: null, diagramId: null, draftSession: null }, selectedInlineStyleId: null, xhsTemplates: null, xhsTemplateCaptures: {}, prep: null, activeBagId: null, prepLocateNoteId: null, quickCaptureOpen: false, scheduleLocateId: null, sideTabSeed: null, insightsOpen: null, newspicWorks: [], newspicTotal: 0, newspicLoading: false, activeWorkId: null, activeWork: null, activeWorkRuns: [], activeWorkPushJob: null, newspicReturnFilter: null }
+let snap = { data: null, error: null, view: 'paper', paperHome: true, dialog: null, confirmDialog: null, manualCopy: null, colophonModal: null, collabDialog: null, collabWatch: null, toast: null, editing: null, layout: null, deriveDrafts: {}, dismissedXhsErrors: {}, pending: null, chatOpen: true, chatDraftSeed: null, bannerTried: {}, module: 'paper', skills: null, style: null, styleWizardStep: 1, styleWizardReturnTo: null, newDialogDraft: null, settings: null, update: null, cloudBanner: null, cloudBannerDismissed: false, cloudBannerBusy: false, cloudStatus: null, cloudSyncResult: null, cloudPendingAction: null, insights: null, insightsRange: 'all', insightsError: null, insightsRulePreview: null, svgCardCandidate: null, coverStyles: null, customCoverWizard: { open: false, mode: 'create', styleId: null, returnTo: null, draftSession: null }, selectedCoverStyleId: null, inlineStyles: null, customInlineWizard: { open: false, mode: 'create', styleId: null, returnTo: null, diagramId: null, draftSession: null }, selectedInlineStyleId: null, xhsTemplates: null, xhsTemplateCaptures: {}, prep: null, benchmark: null, hotlist: null, activeBagId: null, prepLocateNoteId: null, quickCaptureOpen: false, scheduleLocateId: null, sideTabSeed: null, insightsOpen: null, newspicWorks: [], newspicTotal: 0, newspicLoading: false, activeWorkId: null, activeWork: null, activeWorkRuns: [], activeWorkPushJob: null, newspicReturnFilter: null }
 const listeners = new Set()
 snap.uiSkin = readCachedUiSkin()
 snap.uiPalette = readCachedUiPalette()
@@ -741,6 +741,13 @@ export async function uploadReport(file) {
   } finally {
     setState({ pending: null })
   }
+}
+
+export async function uploadImportImage(file) {
+  const { url } = await request('images/upload-import', {
+    method: 'POST', headers: { 'content-type': file.type || 'application/octet-stream' }, body: file,
+  })
+  return url
 }
 
 export async function uploadImage(file, articleId = snap.data?.current?.id) {
@@ -2725,6 +2732,43 @@ export async function uploadPrepAsset(file) {
     headers: { 'content-type': file.type || 'application/octet-stream' },
     body: file,
   })
+}
+
+export async function loadBenchmark() {
+  try {
+    const data = await request('benchmark')
+    setState({ benchmark: data })
+    return data
+  } catch (err) {
+    toast(err.message, true)
+    return null
+  }
+}
+
+export async function loadHotlist(force = false) {
+  try {
+    const data = await request(force ? 'hotlist?force=1' : 'hotlist')
+    setState({ hotlist: data })
+    return data
+  } catch (err) {
+    toast(err.message, true)
+    return null
+  }
+}
+
+export async function benchmarkAct(path, body = {}, { keepBenchmark = false } = {}) {
+  try {
+    const data = await request(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (!keepBenchmark && Array.isArray(data?.accounts)) setState({ benchmark: data })
+    return true
+  } catch (err) {
+    toast(err.message, true)
+    return false
+  }
 }
 
 export function openPrepBag(bagId) {

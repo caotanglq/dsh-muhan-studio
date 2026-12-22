@@ -121,9 +121,9 @@ test('resolveBrandPreview & firstDisplayChar: handles defaults and emoji/surroga
     isDefaultSlogan: false,
   })
   assert.deepEqual(resolveBrandPreview({ author: '  ', slogan: '' }), {
-    author: '林月半子的AI笔记',
-    slogan: '我是林月半子，教你用AI干掉90%的重复劳动',
-    monogram: '林',
+    author: '沐涵创作日记',
+    slogan: '我是草堂，90 后 AI 学习者，分享自己使用的和学习的 AI 知识和工具',
+    monogram: '沐',
     isDefaultAuthor: true,
     isDefaultSlogan: true,
   })

@@ -6,7 +6,7 @@ import { findBlocked, loadCoverBlocklist } from './cover-prompt.js'
 import { writeJsonAtomic } from './fs-json.js'
 import { STYLES, THEMES } from './layout.js'
 import { MODEL_SLOT_IDS, normalizeModelSlots } from './model-slots.js'
-import { cleanFixedLines, cleanPreflightWords, DEFAULT_BRAND, DEFAULT_FIXED_LINES } from './settings-shared.js'
+import { cleanFixedLines, cleanPreflightWords, DEFAULT_BRAND, DEFAULT_FIXED_LINES, LEGACY_DEFAULT_BRAND } from './settings-shared.js'
 import { withFileLock } from './store.js'
 import { UI_PALETTES, UI_SKINS, normalizeUiPalette, normalizeUiSkin } from './ui-skin-shared.js'
 // 设置：存在 <DSH_HOME>/wechat-studio/settings.json（权限 600）。
@@ -163,13 +163,14 @@ function normalizeSettings(raw) {
     theme: THEMES.includes(saved.theme) ? saved.theme : null,
     uiSkin: normalizeUiSkin(saved.uiSkin),
     uiPalette: normalizeUiPalette(saved.uiPalette),
-    // 旧版保存设置时也会写入默认品牌名，无法据此推断用户曾主动配置。
-    brandAuthorCustom: Boolean(savedAuthor) && (typeof saved.brandAuthorCustom === 'boolean'
+    // 旧版保存设置时也会写入默认品牌名，无法据此推断用户曾主动配置；
+    // 上游默认品牌（林月半子的AI笔记）未被主动改过时迁移到二创新默认。
+    brandAuthorCustom: Boolean(savedAuthor) && savedAuthor !== LEGACY_DEFAULT_BRAND.author && (typeof saved.brandAuthorCustom === 'boolean'
       ? saved.brandAuthorCustom
       : savedAuthor !== DEFAULT_BRAND.author),
     brand: {
-      author: savedAuthor || DEFAULT_BRAND.author,
-      slogan: brandField(saved.brand?.slogan, 80) || DEFAULT_BRAND.slogan,
+      author: !savedAuthor || savedAuthor === LEGACY_DEFAULT_BRAND.author ? DEFAULT_BRAND.author : savedAuthor,
+      slogan: (() => { const v = brandField(saved.brand?.slogan, 80); return !v || v === LEGACY_DEFAULT_BRAND.slogan ? DEFAULT_BRAND.slogan : v })(),
     },
     arkModel: modelsFor('ark').find(model => model.id === saved.arkModel)?.id ?? modelsFor('ark')[0].id,
     arkKey: typeof saved.arkKey === 'string' ? saved.arkKey : '',
@@ -211,7 +212,7 @@ function normalizeSettings(raw) {
       apiKey: typeof saved.cloudinary?.apiKey === 'string' ? saved.cloudinary.apiKey : '',
       apiSecret: typeof saved.cloudinary?.apiSecret === 'string' ? saved.cloudinary.apiSecret : '',
     },
-    imageHost: saved.imageHost === 'r2' ? 'r2' : 'cloudinary',
+    imageHost: saved.imageHost === 'r2' || saved.imageHost === 'cloudinary' ? saved.imageHost : 'local',
     r2: Object.fromEntries(R2_FIELDS.map(field => [field, typeof saved.r2?.[field] === 'string' ? saved.r2[field] : ''])),
     fixedLines: cleanFixedLines(saved.fixedLines) ?? DEFAULTS.fixedLines,
     preflightWords: cleanPreflightWords(saved.preflightWords) ?? DEFAULTS.preflightWords,
@@ -408,7 +409,7 @@ export async function updateSettings(root, body) {
       throw Object.assign(new Error('Cloudinary Cloud Name 只能包含字母、数字、下划线和短横线。'), { status: 400 })
     }
   }
-  if (body.imageHost === 'r2' || body.imageHost === 'cloudinary') next.imageHost = body.imageHost
+  if (body.imageHost === 'r2' || body.imageHost === 'cloudinary' || body.imageHost === 'local') next.imageHost = body.imageHost
   if (body.r2 && typeof body.r2 === 'object') {
     next.r2 = { ...next.r2 }
     for (const field of R2_FIELDS) {
@@ -544,7 +545,7 @@ export function publicSettings(settings, chatgptSub = null) {
       apiKey: settings.cloudinary?.apiKey ?? '',
       apiSecretSet: Boolean(settings.cloudinary?.apiSecret),
     },
-    imageHost: settings.imageHost === 'r2' ? 'r2' : 'cloudinary',
+    imageHost: settings.imageHost === 'r2' || settings.imageHost === 'cloudinary' ? settings.imageHost : 'local',
     r2: {
       accountId: settings.r2?.accountId ?? '',
       accessKeyId: settings.r2?.accessKeyId ?? '',

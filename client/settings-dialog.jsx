@@ -467,10 +467,12 @@ export function SettingsDialog({ onOpenPlugin }) {
     draftBaseUrl: coverBaseUrls[providerValue] ?? '',
   })
 
-  const hostValue = imageHost ?? settings.imageHost ?? 'cloudinary'
+  const hostValue = imageHost ?? settings.imageHost ?? 'local'
   const hostLink = hostValue === 'r2'
     ? { link: 'https://dash.cloudflare.com/?to=/:account/r2/overview', linkLabel: 'Cloudflare R2 控制台' }
-    : { link: 'https://console.cloudinary.com/settings/api-keys', linkLabel: 'Cloudinary 控制台' }
+    : hostValue === 'cloudinary'
+      ? { link: 'https://console.cloudinary.com/settings/api-keys', linkLabel: 'Cloudinary 控制台' }
+      : {}
   const pages = [
     { id: 'appearance', group: '偏好设置', title: '工作台外观', icon: 'grid', description: '切换模块查看效果。仅改变工作台外观，不影响文章排版。' },
     { id: 'brand', group: '账号与形象', title: '公众号品牌', icon: 'doc', description: '定制文章开头横幅与文末关注卡呈现的品牌标识。' },
@@ -484,12 +486,12 @@ export function SettingsDialog({ onOpenPlugin }) {
       ready: readiness.byPage.cover,
       statusBadge: coverStatusBadge,
     },
-    { id: 'storage', group: '视觉与媒体', title: '图片图床', icon: 'upload', description: '接入 Cloudinary 或 Cloudflare R2，自动转存飞书插图与本地上传的参考照片。', ready: readiness.byPage.storage, statusBadge: describeImageHostStatus(settings, imageHost), ...hostLink },
+    { id: 'storage', group: '视觉与媒体', title: '图片图床', icon: 'upload', description: '默认本地图床，不用注册；也可接入 Cloudinary 或 Cloudflare R2 生成公网直链。', ready: readiness.byPage.storage, statusBadge: describeImageHostStatus(settings, imageHost), ...hostLink },
     { id: 'quality', group: '质检与发布', title: '朱雀质检', icon: 'scan', description: '管理腾讯云 EdgeOne 检测密钥，以及检测前自动排除的固定文案。', ready: readiness.byPage.quality, link: 'https://console.cloud.tencent.com/edgeone', linkLabel: 'EdgeOne 控制台' },
     { id: 'preflight', group: '质检与发布', title: '发布体检', icon: 'shield', description: '配置本地发布体检的自定义提醒词，仅做人工复核提示，不阻断发布。' },
     { id: 'mp', group: '质检与发布', title: '公众号凭证', icon: 'key', description: '配置微信公众号 AppID 与 AppSecret，用于一键推送排版至草稿箱。', ready: readiness.byPage.mp, link: 'https://developers.weixin.qq.com/platform', linkLabel: '微信开发者平台' },
     { id: 'backup', group: '其他', title: '工作区备份与恢复', icon: 'upload', description: '把稿件、图库、风格与设置导出为 .zip，换机、重装或在 Chrome / DSH / Antigravity 之间迁移时一键恢复。' },
-    { id: 'about', group: '其他', title: '关于', icon: 'info', description: '公众号成稿台的版本信息、作者交流与开源赞赏。' },
+    { id: 'about', group: '其他', title: '关于', icon: 'info', description: '沐涵成稿台的版本信息、作者交流与开源赞赏。' },
   ]
 
   const previewSkin = uiSkin ?? settings.uiSkin ?? DEFAULT_UI_SKIN
@@ -546,6 +548,13 @@ export function SettingsDialog({ onOpenPlugin }) {
   }
   const clearKey = async () => {
     if (await saveSettings({ zhuqueKey: '' })) { setKey(''); setTest(null) }
+  }
+  // AppSecret 留空保存是「保持不变」，所以清除必须显式传空字符串，和朱雀密钥一个道理。
+  const clearMpCredentials = async () => {
+    if (await saveSettings({ mp: { appId: '', appSecret: '', headImg: '' } })) {
+      setMp({ ...(mp ?? {}), appId: '', appSecret: '' })
+      setMpTest(null)
+    }
   }
 
   const subAdapter = SUBSCRIPTION_ADAPTERS[providerValue] ?? null
@@ -1562,7 +1571,7 @@ export function SettingsDialog({ onOpenPlugin }) {
                 <div className="ws-st-field">
                   <span className="ws-st-label"><span>使用的图床</span></span>
                   <SlidingTabs activeKey={hostValue} className="ws-st-seg" role="radiogroup" aria-label="使用的图床">
-                    {[{ id: 'cloudinary', label: 'Cloudinary' }, { id: 'r2', label: 'Cloudflare R2' }].map(opt => (
+                    {[{ id: 'local', label: '本地图床' }, { id: 'cloudinary', label: 'Cloudinary' }, { id: 'r2', label: 'Cloudflare R2' }].map(opt => (
                       <button
                         key={opt.id}
                         type="button"
@@ -1577,7 +1586,11 @@ export function SettingsDialog({ onOpenPlugin }) {
                   </SlidingTabs>
                 </div>
               </div>
-              {hostValue === 'r2' ? (
+              {hostValue === 'local' ? (
+                <div className="ws-st-section">
+                  <p className="ws-st-note">图片保存在本机数据目录，不用注册任何图床。界面预览直接显示；推送草稿箱时自动上传到公众号图床。用「复制全文」粘贴到公众号编辑器时本地图片不会显示，请改用推送草稿箱。</p>
+                </div>
+              ) : hostValue === 'r2' ? (
                 <div className="ws-st-section">
                   <div className="ws-st-grid-2">
                     {[
@@ -1654,7 +1667,7 @@ export function SettingsDialog({ onOpenPlugin }) {
               )}
               <div className="ws-st-callout">
                 <strong>用途说明</strong>
-                <p>从飞书导入文章或上传本地插图 / 人物参考照时，插件会自动转存到你选的图床并生成公网直链，便于公众号排版预览与推送。凭证仅存在本机。</p>
+                <p>从飞书导入文章或上传本地插图 / 人物参考照时，插件会自动转存到你选的图床。本地图床不用配置；Cloudinary / R2 生成公网直链。凭证仅存在本机。</p>
                 {hostValue === 'r2' ? <p>R2 需要先给 Bucket 开启 r2.dev 公开访问或绑定自定义域名，并把该地址填到「公开访问地址」。</p> : null}
               </div>
             </fieldset>
@@ -1849,6 +1862,11 @@ export function SettingsDialog({ onOpenPlugin }) {
                   >
                     {mpTest?.running ? '正在验证…' : '验证凭证'}
                   </button>
+                  {settings.mp?.appSecretSet || settings.mp?.appId ? (
+                    <button type="button" className="ws-st-ghost-btn is-bad" onClick={clearMpCredentials}>
+                      清除已保存凭证
+                    </button>
+                  ) : null}
                   {mpTest?.ok ? (
                     <span className="ws-st-receipt is-ok">
                       <DialogIcon name="check" size={13} />
@@ -1874,7 +1892,7 @@ export function SettingsDialog({ onOpenPlugin }) {
               <div className="ws-st-colophon">
                 <div className="ws-st-colophon-top">
                   <div>
-                    <h4 className="ws-st-colophon-title">公众号成稿台</h4>
+                    <h4 className="ws-st-colophon-title">沐涵成稿台</h4>
                     <p className="ws-st-colophon-sub">{getHostKind() === 'chrome' ? '浏览器内写作、改稿、质检、排版与一稿多发工作台' : 'DeepSeek Harness 写作、改稿、质检、排版与一稿多发工作台'}</p>
                   </div>
                   {settings.version ? <span className="ws-st-version-seal">v{settings.version}</span> : null}
@@ -1884,7 +1902,7 @@ export function SettingsDialog({ onOpenPlugin }) {
                     <span>发现新版本 <strong>v{update.latest}</strong> 可用</span>
                     <a
                       className="ws-st-ext-link"
-                      href="https://github.com/lqshow/dsh-wechat-studio/releases/latest"
+                      href="https://github.com/caotanglq/dsh-muhan-studio/releases/latest"
                       target="_blank"
                       rel="noreferrer"
                       onClick={event => { if (!hasChanges && onOpenPlugin?.()) { event.preventDefault(); finishClose() } }}
@@ -1898,34 +1916,25 @@ export function SettingsDialog({ onOpenPlugin }) {
 
               <div className="ws-st-section">
                 <div className="ws-st-author-row">
-                  <span className="ws-st-author-seal" aria-hidden="true">林</span>
+                  <span className="ws-st-author-seal" aria-hidden="true">草</span>
                   <div>
-                    <div className="ws-st-author-name">林月半子</div>
-                    <div className="ws-st-author-desc">作者 · 点击下方微信号或公众号名一键复制，加好友请备注「成稿台」</div>
+                    <div className="ws-st-author-name">草堂</div>
+                    <div className="ws-st-author-desc">作者 · 沐涵创作日记，点击下方公众号名一键复制</div>
                   </div>
                 </div>
                 <div className="ws-st-contact-pills">
                   <button
                     type="button"
-                    className={`ws-st-contact-pill${copiedContact === 'wechat' ? ' is-copied' : ''}`}
-                    onClick={() => copyContact('wechat', 'cloud-native-101', '已复制微信号：cloud-native-101')}
-                    title="点击复制微信号"
-                  >
-                    <DialogIcon name={copiedContact === 'wechat' ? 'check' : 'chat'} size={14} />
-                    <span>微信 cloud-native-101</span>
-                  </button>
-                  <button
-                    type="button"
                     className={`ws-st-contact-pill${copiedContact === 'official' ? ' is-copied' : ''}`}
-                    onClick={() => copyContact('official', '林月半子的AI笔记', '已复制公众号：林月半子的AI笔记')}
+                    onClick={() => copyContact('official', '沐涵创作日记', '已复制公众号：沐涵创作日记')}
                     title="点击复制公众号名称"
                   >
                     <DialogIcon name={copiedContact === 'official' ? 'check' : 'doc'} size={14} />
-                    <span>公众号 林月半子的AI笔记</span>
+                    <span>公众号 沐涵创作日记</span>
                   </button>
                   <a
                     className="ws-st-contact-pill"
-                    href="https://github.com/lqshow/dsh-wechat-studio"
+                    href="https://github.com/caotanglq/dsh-muhan-studio"
                     target="_blank"
                     rel="noreferrer"
                   >

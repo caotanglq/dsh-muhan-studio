@@ -42,6 +42,7 @@ import {
 import { hasImageProviderAuth, imageProviderConfig, readPublicSettings, readSettings, updateSettings } from './settings.js'
 import { dshHome, JsonStore, Store } from './store.js'
 import { pushWechatDraft, pushWechatNewspicDraft, verifyCredentials } from './wechat.js'
+import { resolveLocalImageBuffer } from './local-image-host.js'
 import { analyzeWritingStyle, applyWritingStyle, buildAnalyzePrompt, buildPreviewPrompt, previewWritingStyle, readStyleState, restoreDefaultStyle } from './writing-style.js'
 import { DEFAULT_ENDPOINT, detect, mapSegments } from './zhuque.js'
 
@@ -237,6 +238,7 @@ push 选项:
   --follow-card                        包含文末关注卡
   --avatar <https://...>               关注卡/横幅头像地址（留空使用首字徽章）
   --cover <file.png|jpg>               本地封面图（留空自动上传纯色占位图并提示）
+  --source-url <https://...>           阅读原文链接（写入草稿 content_source_url）
   --bag <bagId>                        载入指定商单袋的商单约束参与推送前体检（与 --article 互斥）
   --article <articleId>                载入指定稿件关联的商单约束参与推送前体检（与 --bag 互斥）
   --app-id <id> / --app-secret <sec>   临时覆盖公众号凭证（也支持环境变量 WECHAT_APP_ID / WECHAT_APP_SECRET）
@@ -1104,6 +1106,7 @@ async function handleDraft(argv, io, secrets) {
       'follow-card': { type: 'boolean', default: false },
       avatar: { type: 'string' },
       cover: { type: 'string' },
+      'source-url': { type: 'string' },
       bag: { type: 'string' },
       article: { type: 'string' },
       'app-id': { type: 'string' },
@@ -1209,7 +1212,7 @@ async function handleDraft(argv, io, secrets) {
       throw new UsageError(`缺少公众号 AppID 或 AppSecret，请通过 --app-id/--app-secret、环境变量 ${ENV_WECHAT_APP_ID}/${ENV_WECHAT_APP_SECRET} 或 wechat-studio settings set 配置。`)
     }
     const result = await pushWechatDraft({
-      article: { title: title || '未命名' },
+      article: { title: title || '未命名', sourceUrl: values['source-url']?.trim() ?? '' },
       html: rendered.html,
       settings: {
         ...settings,
@@ -1217,6 +1220,7 @@ async function handleDraft(argv, io, secrets) {
       },
       cover: coverImage,
       fetchImpl: io.fetchImpl,
+      resolveLocalImage: url => resolveLocalImageBuffer(dataDir, url),
     })
     const warnings = [...result.warnings]
     if (values.force && title.length > MAX_WECHAT_TITLE) {

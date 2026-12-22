@@ -1419,7 +1419,7 @@ export async function transferPromotedArticleImages({
     return { uploaded: 0, failed: 0, warnings: [] }
   }
 
-  const cloudinary = imageHost(settings)
+  const cloudinary = imageHost(settings, store.root)
   const hasCloudinary = Boolean(cloudinary)
   const warnings = []
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { COVER_PROVIDER_META, COVER_RESOLUTIONS, COVER_FORMATS, MAX_COVER_COUNT, providerFormats, providerMeta } from './cover-options.js'
-// dsh-wechat-studio host 半片：/wechat-studio/* 接口。
+// dsh-muhan-studio host 半片：/wechat-studio/* 接口。
 import { dirname, join, resolve, sep } from 'node:path'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, rm } from 'node:fs/promises'
@@ -9,7 +9,7 @@ import { callModel, defaultSelection, listModels, modelInfo, modelOverride, mode
 import { BANNER_CHOICES, BANNER_STYLES, DEFAULT_BANNER } from './banner.js'
 import { blockKind, cleanImportedMarkdown, clearSchedule, correctPublishedAt, createArticle, fixPlan, HOOK_IDS, isCheckable, layoutFingerprint, listMeta, markPublished, newId, revisionChanges, setSchedule, snapshot, splitMarkdown, toMarkdown, touch, undo, unpublish } from './article.js'
 import { MAX_LOCAL_IMAGE } from './cloudinary.js'
-import { imageHost, transferFeishuImages, uploadInlineImage, uploadLocalImage } from './image-host.js'
+import { imageHost, readLocalImage, resolveLocalImageBuffer, transferFeishuImages, uploadInlineImage, uploadLocalImage } from './image-host.js'
 import { feishuImageUrls, replaceFeishuImages } from './markdown-images.js'
 import { applyMarkdownReimport, planMarkdownReimport } from './markdown-reimport.js'
 import { generateInlineImage, inlineDiagramAssetEntries, readInlineAsset, readInlineImage, recordInlineDiagramVersion, removeInlineImageFiles, removeInlineImages, removeOrphanInlineImages, saveInlineImage } from './inline-assets.js'
@@ -118,7 +118,9 @@ import { listCompatModels } from './compat-models.js'
 import { cacheMpHeadImg, hasImageProviderAuth, imageProviderConfig, readPublicSettings, readSettings, updateSettings } from './settings.js'
 import { scheduleTime as parseScheduleTime } from './schedule-time.js'
 import { JsonStore, Store } from './store.js'
+import { BENCHMARK_CATEGORIES, BENCHMARK_EMPTY, addAccount as addBenchmarkAccount, addTopic as addBenchmarkTopic, deleteAccount as deleteBenchmarkAccount, deleteTopic as deleteBenchmarkTopic, normalizeBenchmark, seedBenchmark, topicToPrepText } from './benchmark.js'
 import { createVersionChecker } from './version.js'
+import { fetchHotlist, hotItemToPrepText } from './hotlist.js'
 import { BACKUP_LIMITS, exportWorkspaceBackup, inspectWorkspaceBackup, restoreWorkspaceBackup } from './backup.js'
 import { createDiskVfs } from './backup-disk.js'
 import { createCloudApi } from './cloud-api.js'
@@ -279,6 +281,30 @@ function getPrepStore(deps) {
     prepStores.set(deps.store, new JsonStore(deps.store.root, { file: 'prep.json', empty: PREP_EMPTY }))
   }
   return prepStores.get(deps.store)
+}
+
+const benchmarkStores = new WeakMap()
+function getBenchmarkStore(deps) {
+  if (deps.benchmarkStore) return deps.benchmarkStore
+  if (!benchmarkStores.has(deps.store)) {
+    benchmarkStores.set(deps.store, new JsonStore(deps.store.root, { file: 'benchmark.json', empty: BENCHMARK_EMPTY }))
+  }
+  return benchmarkStores.get(deps.store)
+}
+
+async function benchmarkView(benchmarkStore) {
+  let state = normalizeBenchmark(await benchmarkStore.read())
+  if (!state.seeded) {
+    state = await benchmarkStore.update(current => {
+      const seeded = seedBenchmark(current)
+      current.v = seeded.v
+      current.seeded = seeded.seeded
+      current.accounts = seeded.accounts
+      current.topics = seeded.topics
+      return normalizeBenchmark(current)
+    })
+  }
+  return { ...state, categories: BENCHMARK_CATEGORIES }
 }
 
 function sortBagNotes(notes) {
@@ -1234,8 +1260,10 @@ async function startWechatDraftJob(deps, { article, html, settings, cover = null
     },
   }
   const localImageMap = buildLocalArticleImageMap(article)
-  const resolveLocalImage = store?.root && localImageMap.size
+  const resolveLocalImage = store?.root
     ? async url => {
+      const localBuffer = await resolveLocalImageBuffer(store.root, url)
+      if (localBuffer) return localBuffer
       const assetId = localImageMap.get(url)
       if (!assetId) return null
       try {
@@ -1740,7 +1768,7 @@ function startImageImport(deps, article, urls) {
     const settings = await readSettings(store.root)
     let error
     try {
-      error = await transferFeishuImages(urls, imageHost(settings), (url, result) => {
+      error = await transferFeishuImages(urls, imageHost(settings, store.root), (url, result) => {
         progress.done++
         if (result) replacements.set(url, result)
       }, fetchImpl, { articleId: article.id })
@@ -1881,7 +1909,7 @@ async function snapshotState(ctx, store, pipeline, prepStore, { selection = null
     mpReady: Boolean(settings.mp?.appId && settings.mp?.appSecret),
     fixedLines: settings.fixedLines,
     zhuqueReady: Boolean(settings.zhuqueKey),
-    cloudinaryReady: Boolean(imageHost(settings)),
+    cloudinaryReady: Boolean(imageHost(settings, store.root)),
     hasPersonalStyle: styleState.active,
     personalStyleScopes: styleState.scopes,
     articles: state.articles.map(listMeta).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
@@ -1958,6 +1986,7 @@ function mustPastPublication(at) {
 export async function route(deps, req, res) {
   const { ctx, store, pipeline, selection = null, ownerId = null, hostLabel = 'dsh' } = deps
   const prepStore = getPrepStore(deps)
+  const benchmarkStore = getBenchmarkStore(deps)
   const url = new URL(req.url, 'http://local')
   const path = url.pathname.replace(/^.*\/wechat-studio\/?/, '')
   const snap = () => snapshotState(ctx, store, pipeline, prepStore, { selection, ownerId, newspicStore: deps.newspicStore ?? null })
@@ -2225,6 +2254,8 @@ export async function route(deps, req, res) {
       return json(res, 200, { revision, data: await snap() })
     }
     if (path === 'state') return ok()
+    if (path === 'benchmark') return json(res, 200, await benchmarkView(benchmarkStore))
+    if (path === 'hotlist') return json(res, 200, await fetchHotlist(deps.fetchImpl ?? fetch, { force: url.searchParams.get('force') === '1' }))
     if (path === 'prep') {
       if (!store.problems.length && !prepStore.problems.length) {
         await reconcilePrep(prepStore, store)
@@ -2247,6 +2278,21 @@ export async function route(deps, req, res) {
         return res.end(buffer)
       } catch (err) {
         return json(res, err.status || 404, { error: err.message || '备稿图片不存在。' })
+      }
+    }
+    if (path === 'local-images') {
+      try {
+        const { buffer, mimeType } = await readLocalImage(
+          store.root,
+          url.searchParams.get('id') ?? '',
+          url.searchParams.get('ext') ?? '',
+        )
+        res.setHeader('content-type', mimeType)
+        res.setHeader('cache-control', 'private, max-age=31536000, immutable')
+        res.setHeader('x-content-type-options', 'nosniff')
+        return res.end(buffer)
+      } catch (err) {
+        return json(res, err.status || 404, { error: err.message || '本地图片不存在。' })
       }
     }
     if (path === 'version') return json(res, 200, await deps.versionChecker.check())
@@ -2518,12 +2564,20 @@ export async function route(deps, req, res) {
     })
   }
 
+  if (path === 'images/upload-import') {
+    // 导入文章时配图先行上传（文章还没创建）：存当前图床，返回地址供替换正文引用。
+    const image = await readBuffer(req, MAX_LOCAL_IMAGE)
+    const settings = await readSettings(store.root)
+    const publicUrl = await uploadLocalImage(image, imageHost(settings, store.root), deps.fetchImpl)
+    return json(res, 200, { url: publicUrl })
+  }
+
   if (path === 'images/upload') {
     const article = mustFind(await store.read(), url.searchParams.get('id'))
     if (article.archivedAt) return json(res, 409, { error: '归档稿件不能上传图片，请先恢复。' })
     const image = await readBuffer(req, MAX_LOCAL_IMAGE)
     const settings = await readSettings(store.root)
-    const publicUrl = await uploadLocalImage(image, imageHost(settings), deps.fetchImpl, { articleId: article.id })
+    const publicUrl = await uploadLocalImage(image, imageHost(settings, store.root), deps.fetchImpl, { articleId: article.id })
     return json(res, 200, { url: publicUrl })
   }
 
@@ -2532,7 +2586,7 @@ export async function route(deps, req, res) {
     // 生图接口的参考图不收动图；uploadLocalImage 为正文图片保留了 GIF，这里单独挡掉
     if (['GIF87a', 'GIF89a'].includes(image.toString('ascii', 0, 6))) return json(res, 400, { error: '参考照片请用 PNG、JPEG 或 WebP。' })
     const settings = await readSettings(store.root)
-    return json(res, 200, { url: await uploadLocalImage(image, imageHost(settings), deps.fetchImpl) })
+    return json(res, 200, { url: await uploadLocalImage(image, imageHost(settings, store.root), deps.fetchImpl) })
   }
 
   if (path === 'wechat/newspic/start') {
@@ -2764,10 +2818,10 @@ export async function route(deps, req, res) {
       if (!['generated', 'inserted'].includes(diagram.status)) return json(res, 409, { error: '这条建议当前不能插入，请先恢复或重新生成。' })
       if (!diagram.assetId || diagram.format !== 'png') return json(res, 409, { error: '请先生成插图。' })
       const settings = await readSettings(store.root)
-      if (!diagram.publicUrl && !imageHost(settings)) {
+      if (!diagram.publicUrl && !imageHost(settings, store.root)) {
         return json(res, 400, { error: '请先在设置中配置图床；已生成的插图会保留，配置后可直接插入。' })
       }
-      startInlineInsertion(deps, article.id, diagram.id, body.expectedAnchorHash, body.acceptStale === true, imageHost(settings))
+      startInlineInsertion(deps, article.id, diagram.id, body.expectedAnchorHash, body.acceptStale === true, imageHost(settings, store.root))
       return ok()
     }
     case 'insights/review-lessons':
@@ -4065,11 +4119,9 @@ export async function route(deps, req, res) {
     case 'articles/delete': {
       const preState = await store.read()
       const preArticle = mustFind(preState, body.id, selection)
-      mustArchived(preArticle, '未归档稿件不能直接删除，请先归档后再删除。')
       await ensureArticleNewspicDetached({ root: store.root, newspicStore: deps.newspicStore, article: preArticle })
       const queued = await store.update(state => {
         const article = mustFind(state, body.id, selection)
-        mustArchived(article, '未归档稿件不能直接删除，请先归档后再删除。')
         notBusy(pipeline, article.id)
         if (
           activeCoverJob(store, article.id, ownerId)
@@ -5083,6 +5135,36 @@ export async function route(deps, req, res) {
       }
       return ok()
     }
+    case 'benchmark/accounts': {
+      await benchmarkView(benchmarkStore)
+      await benchmarkStore.update(state => addBenchmarkAccount(normalizeBenchmark(state), body))
+      return json(res, 200, await benchmarkView(benchmarkStore))
+    }
+    case 'benchmark/accounts/delete': {
+      await benchmarkStore.update(state => deleteBenchmarkAccount(normalizeBenchmark(state), body.id))
+      return json(res, 200, await benchmarkView(benchmarkStore))
+    }
+    case 'benchmark/topics': {
+      await benchmarkView(benchmarkStore)
+      await benchmarkStore.update(state => addBenchmarkTopic(normalizeBenchmark(state), body))
+      return json(res, 200, await benchmarkView(benchmarkStore))
+    }
+    case 'benchmark/topics/delete': {
+      await benchmarkStore.update(state => deleteBenchmarkTopic(normalizeBenchmark(state), body.id))
+      return json(res, 200, await benchmarkView(benchmarkStore))
+    }
+    case 'benchmark/topics/to-prep': {
+      const state = await benchmarkView(benchmarkStore)
+      const topic = state.topics.find(t => t.id === body.id)
+      if (!topic) throw Object.assign(new Error('选题不存在。'), { status: 404 })
+      const note = await prepStore.update(prepState => addNote(prepState, { text: topicToPrepText(topic), bagId: null }))
+      return json(res, 200, { note, ...(await prepView(prepStore, store)) })
+    }
+    case 'hotlist/to-prep': {
+      if (!String(body.title ?? '').trim()) throw Object.assign(new Error('热点标题为空。'), { status: 400 })
+      const note = await prepStore.update(prepState => addNote(prepState, { text: hotItemToPrepText(body), bagId: null }))
+      return json(res, 200, { note, ...(await prepView(prepStore, store)) })
+    }
     case 'prep/notes': {
       let image = body.image ?? null
       if (!image && body.imageAssetId) {
@@ -5159,7 +5241,7 @@ export async function route(deps, req, res) {
         const caption = String(note.text || note.image.name || '截图').replace(/[\r\n]+/g, ' ').trim()
         const safeAlt = caption.replace(/([\\[\]])/g, '\\$1')
         const settings = await readSettings(store.root)
-        const host = imageHost(settings)
+        const host = imageHost(settings, store.root)
         if (host) {
           if (note.image.cloudinaryUrl) {
             uploadedUrl = note.image.cloudinaryUrl
@@ -5498,7 +5580,7 @@ export function createHandler(ctx, {
   return handler
 }
 
-export const name = 'dsh-wechat-studio'
+export const name = 'dsh-muhan-studio'
 
 export default {
   inject: ['webServer', 'connection'],
@@ -5518,9 +5600,9 @@ export default {
           authCtx = undefined
           void Promise.resolve(scope?.dispose?.()).catch(() => {})
         }
-      }, 'dsh-wechat-studio: connection.authentication scope')
+      }, 'dsh-muhan-studio: connection.authentication scope')
     }
     const handler = createHandler(ctx, { getAuthCtx: () => authCtx ?? ctx })
-    ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/wechat-studio', handler }), 'dsh-wechat-studio: /wechat-studio routes')
+    ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: '/wechat-studio', handler }), 'dsh-muhan-studio: /wechat-studio routes')
   },
 }

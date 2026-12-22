@@ -1,10 +1,11 @@
 {
-  "name": "dsh-wechat-studio",
+  "name": "dsh-muhan-studio",
   "version": "0.4.17",
-  "description": "DeepSeek Harness 插件「公众号成稿台」：写稿、按段改稿、朱雀报告质检、公众号排版预览和一键复制。",
+  "description": "DeepSeek Harness 插件「沐涵成稿台」：公众号全流程工作台——热点榜与对标选题、备稿、按段改稿、朱雀质检、本地图床、排版预览与草稿箱直推。",
   "type": "module",
   "main": "src/host.js",
   "bin": {
+    "muhan-studio": "./bin/wechat-studio.js",
     "wechat-studio": "./bin/wechat-studio.js"
   },
   "exports": {
@@ -35,13 +36,16 @@
     "dsh",
     "deepseek-harness",
     "dsh-plugin",
-    "wechat"
+    "wechat",
+    "公众号",
+    "热点榜",
+    "对标"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/lqshow/dsh-wechat-studio.git"
+    "url": "git+https://github.com/caotanglq/dsh-muhan-studio.git"
   },
-  "homepage": "https://github.com/lqshow/dsh-wechat-studio#readme",
+  "homepage": "https://github.com/caotanglq/dsh-muhan-studio#readme",
   "license": "MIT",
   "icon": "./icon.svg",
   "scripts": {
@@ -92,5 +96,6 @@
     "cordis.patch.yml",
     "README.md",
     "LICENSE"
-  ]
+  ],
+  "author": "草堂 (caotanglq)"
 }

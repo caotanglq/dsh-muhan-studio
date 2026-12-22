@@ -30,7 +30,7 @@ async function ensureSnapshot(deps, root) {
 }
 
 async function requireCloudinary(root) {
-  const host = imageHost(await readSettings(root))
+  const host = imageHost(await readSettings(root), root)
   if (!host) throw Object.assign(new Error('替换正文里的图片需要先在设置中配置图床。'), { status: 400 })
   return host
 }

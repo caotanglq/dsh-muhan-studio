@@ -86,6 +86,8 @@ test('bodyImageUrl 处理远程、备稿本地图与无法解析的路径', () =
     'wechat-studio/prep/assets?id=55555555-5555-4555-8555-555555555555&ext=png',
   )
   assert.equal(bodyImageUrl('./local/x.png'), '')
+  const local='wechat-studio/local-images?id='+ 'a'.repeat(64) + '&ext=jpg'
+  assert.equal(bodyImageUrl(local), local)
 })
 
 test('buildLibraryView 合并多篇稿件与素材，素材继承版本链所属文章', () => {

@@ -1,4 +1,5 @@
 import { formatVideoCardMarkdown } from '../src/video-card.js'
+import { isLocalImageUrl } from '../src/local-image-url.js'
 
 export const emphasisFormats = [
   { id: 'bold', label: '荧光笔加粗', symbol: 'B', marker: '**' },
@@ -19,8 +20,10 @@ export const insertFormats = [
 ]
 
 function normalizeImageUrl(raw) {
+  const trimmed = String(raw ?? '').trim()
+  if (isLocalImageUrl(trimmed)) return trimmed.replace(/^\//, '')
   let url
-  try { url = new URL(String(raw ?? '').trim()) } catch { throw new Error('请输入有效的图片地址。') }
+  try { url = new URL(trimmed) } catch { throw new Error('请输入有效的图片地址。') }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('请输入有效的 HTTP 或 HTTPS 图片地址。')
   return url.href.replaceAll(')', '%29').replaceAll('>', '%3E')
 }
@@ -71,7 +74,7 @@ export function formatSelection(text, start, end, id, card) {
     from = selection ? 0 : inline.marker.length
     to = selection ? body.length : from + content.length
   } else if (id === 'image' || id === 'long') {
-    const isUrl = /^https?:\/\/\S+$/i.test(selection)
+    const isUrl = /^https?:\/\/\S+$/i.test(selection) || isLocalImageUrl(selection)
     const caption = !isUrl && selection ? selection.replace(/[[\]\r\n]/g, ' ').trim() : '图注'
     const url = isUrl ? selection : '图片地址'
     body = '![' + caption + '](<' + url + '>' + (id === 'long' ? ' "long"' : '') + ')'

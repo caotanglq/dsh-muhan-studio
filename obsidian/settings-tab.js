@@ -288,7 +288,7 @@ export class WechatStudioSettingTab extends PluginSettingTab {
     field(brandGrid, {
       label: '作者',
       value: s.brand.author,
-      placeholder: '例如：林月半子',
+      placeholder: '例如：草堂',
       onInput: v => { s.brand.author = v; save(); syncSpecimenFoot() },
     })
     field(brandGrid, {

@@ -131,7 +131,7 @@ export function VideoCardBlock({ text, layoutStyle, palette, onEdit }) {
   )
 }
 
-const columnTitle = '林月半子的AI笔记'
+const columnTitle = '沐涵创作日记'
 
 export function VideoCardInsert({ card, layoutStyle, palette, onInsert, onClose, onUpload, Icon }) {
   const fileInput = React.useRef(null)
@@ -394,7 +394,7 @@ export function VideoCardInsert({ card, layoutStyle, palette, onInsert, onClose,
                           }
                         }}
                       >
-                        {title === columnTitle ? '恢复原标题' : '用「林月半子的AI笔记」'}
+                        {title === columnTitle ? '恢复原标题' : '用「沐涵创作日记」'}
                       </button>
                     ) : null}
                   </div>

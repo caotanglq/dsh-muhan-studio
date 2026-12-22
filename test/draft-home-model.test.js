@@ -18,11 +18,10 @@ test('readMinutes 与 isDraftReady 计算边界', () => {
   assert.equal(isDraftReady({}), false)
 })
 
-test('canDeleteDraft 仅允许已归档稿件删除', () => {
+test('canDeleteDraft 允许直接删除稿件', () => {
   assert.equal(canDeleteDraft(null), false)
-  assert.equal(canDeleteDraft({ id: 'a1', archivedAt: null }), false)
-  assert.equal(canDeleteDraft({ id: 'a2', publishedAt: '2026-11-20T12:00:00Z' }), false)
-  assert.equal(canDeleteDraft({ id: 'a3', scheduledFor: '2026-11-23T12:00:00Z' }), false)
+  assert.equal(canDeleteDraft({}), false)
+  assert.equal(canDeleteDraft({ id: 'a1', archivedAt: null }), true)
   assert.equal(canDeleteDraft({ id: 'a4', archivedAt: '2026-11-19T08:00:00Z' }), true)
 })
 

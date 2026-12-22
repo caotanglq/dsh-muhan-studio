@@ -4,6 +4,7 @@
 import { CARD_SAMPLES } from '../client/svg-card-samples.js'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
+import { Readable } from 'node:stream'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,10 +12,62 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { version: currentVersion } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 process.env.DSH_HOME ||= join(root, '.dev')
 const { createHandler } = await import('../src/host.js')
+const { updateSettings } = await import('../src/settings.js')
+
+// 在线预览（设了 PREVIEW_PASSWORD）是云端演示环境：真实凭证一律不落盘。
+// 启动时先清掉可能已经填进来的，再在保存设置时把密钥字段剥掉，免得用户
+// 误填 AppSecret / API Key 后留在云端数据卷里。本地预览不设密码，不受影响。
+const previewMode = Boolean(process.env.PREVIEW_PASSWORD)
+const SECRET_FIELDS = ['zhuqueKey', 'arkKey', 'bailianKey', 'minimaxKey', 'geminiKey', 'openaiKey', 'compatKey']
+if (previewMode) {
+  await updateSettings(join(process.env.DSH_HOME, 'wechat-studio'), {
+    ...Object.fromEntries(SECRET_FIELDS.map(field => [field, ''])),
+    cloudinary: { apiSecret: '' },
+    r2: { secretAccessKey: '' },
+    mp: { appId: '', appSecret: '', headImg: '' },
+  }).catch(() => {})
+}
+
+function stripPreviewSecrets(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body
+  const clean = { ...body }
+  for (const field of SECRET_FIELDS) delete clean[field]
+  // 分组写法（image.gemini.key 等）同样剥掉
+  if (clean.image && typeof clean.image === 'object') {
+    clean.image = { ...clean.image }
+    for (const [group, value] of Object.entries(clean.image)) {
+      if (value && typeof value === 'object' && 'key' in value) {
+        clean.image[group] = { ...value }
+        delete clean.image[group].key
+      }
+    }
+  }
+  for (const group of ['zhuque', 'ark', 'bailian', 'minimax', 'gemini', 'openai', 'openai-compat']) {
+    if (clean[group] && typeof clean[group] === 'object' && 'key' in clean[group]) {
+      clean[group] = { ...clean[group] }
+      delete clean[group].key
+    }
+  }
+  if (clean.cloudinary && typeof clean.cloudinary === 'object') {
+    clean.cloudinary = { ...clean.cloudinary }
+    delete clean.cloudinary.apiSecret
+  }
+  if (clean.r2 && typeof clean.r2 === 'object') {
+    clean.r2 = { ...clean.r2 }
+    delete clean.r2.secretAccessKey
+  }
+  if (clean.mp && typeof clean.mp === 'object') {
+    clean.mp = { ...clean.mp }
+    delete clean.mp.appId
+    delete clean.mp.appSecret
+    delete clean.mp.headImg
+  }
+  return clean
+}
 
 const DRAFT = `# 排版交给 AI 后，我再没开过编辑器
 
-大家好，我是把排版外包给 AI 的林月半子。写完一篇文章之后，排版这件事总要再耗掉我一整晚的耐心。
+大家好，我是把排版外包给 AI 的草堂。写完一篇文章之后，排版这件事总要再耗掉我一整晚的耐心。
 
 ## 排版本来就不该人来做
 
@@ -36,9 +89,24 @@ const replies = {
     const no = Number(/第\s*(\d+)\s*段/.exec(user.split('# 作者这次说').pop())?.[1] ?? 1)
     return JSON.stringify({ reply: `改了第 ${no} 段，其他段落没动。`, ops: [{ op: 'rewrite', block: no, text: '（演示）这一段按你的意见重写过了。' }] })
   },
-  banner: user => user.includes('# 横幅脚本检查出的问题')
-    ? JSON.stringify({ slug: 'demo', title: '开头横幅', style: 'poster', poster: { eyebrow: 'AI 排版实测', title1: '排版这件事', title2: '交给流程', right: 'flow', ask: '帮我排好这篇', result: '排好了', result_sub: '直接贴进公众号', tags: ['不开编辑器', '一键复制', '十套风格'], big: 'AI' } })
-    : JSON.stringify({ slug: 'demo', title: '开头横幅', style: 'poster', poster: { eyebrow: 'AI 排版实测', title1: '排版交给AI以后我再也没开过编辑器', title2: '交给流程', right: 'flow', ask: '帮我排好这篇', result: '排好了', tags: ['不开编辑器', '一键复制', '十套风格'], big: 'AI' } }),
+  banner: (user, system = '') => {
+    const style = /"style":"(\w+)"/.exec(system)?.[1] ?? 'poster'
+    const headings = [...user.matchAll(/^##\s+(.+)$/gm)].map(m => m[1].trim())
+    const isCpa = /CPA|注册会计师/.test(user)
+    const topic = isCpa ? 'CPA 备考' : (headings[0] ?? '本期主题').slice(0, 8)
+    const title1 = isCpa ? 'CPA备考别乱刷题' : topic
+    const title2 = isCpa ? '六科真题错题本' : (headings[1] ?? '一次讲清楚').slice(0, 8)
+    const tags = isCpa ? ['六科分开', '真题练习', '自动错题本'] : headings.slice(0, 3).map(h => h.slice(0, 6))
+    const steps = isCpa
+      ? [{ icon: 'doc', label: '章节练习' }, { icon: 'spark', label: '真题练习' }, { icon: 'play', label: '错题复盘' }]
+      : headings.slice(0, 3).map((h, i) => ({ icon: ['doc', 'spark', 'play'][i], label: h.slice(0, 6) }))
+    const body = style === 'scene'
+      ? { layout: 'pipeline', source: { prop: 'chat', label: topic }, processor: { prop: 'robot', label: title2 }, tile: 'card', items: steps.map(s2 => ({ icon: s2.icon, label: s2.label })) }
+      : style === 'card'
+        ? { eyebrow: topic, title1, title2, sub: tags.join(' · '), right: 'steps', steps, result: isCpa ? '打开链接就能练' : '看完就能上手' }
+        : { eyebrow: topic, title1, title2, right: 'flow', ask: isCpa ? '备考从哪开始' : '从哪开始', result: isCpa ? '打开就能练' : '一次讲清', result_sub: tags[0] ?? '', tags, big: isCpa ? 'CPA' : 'AI' }
+    return JSON.stringify({ slug: 'demo', title: `开头横幅 · ${topic}`, style, caption: topic, [style]: body })
+  },
   fixall: user => {
     const numbers = [...user.split('# 要一起改写的段').pop().matchAll(/【(\d+)】/g)].map(m => Number(m[1]))
     return JSON.stringify({ paragraphs: numbers.map((n, i) => ({ block: n, text: i === 0 ? `（演示）第 ${n} 段成组改写过了，详略和前后不一样。[可补：你自己当时的原话]` : `（演示）第 ${n} 段改短了。` })) })
@@ -124,7 +192,7 @@ const replies = {
       <div class="cd-code-strip"><span class="cd-code-pill">主题固定</span><span class="cd-code-pill">代码块对齐</span><span class="cd-code-pill">一次过稿</span></div>
     </div>
   </div>
-  <div class="cd-footer"><span>@林月半子 · 实操复盘</span><span>左滑看对比 →</span></div>
+  <div class="cd-footer"><span>@沐涵创作日记 · 实操复盘</span><span>左滑看对比 →</span></div>
 </xhs-card>`,
       2: `<xhs-card page="2" kind="compare" heading="手调排版 vs 流水线出稿">
   <div class="cd-header"><div class="dev-kicker">02 / 前后对比</div><h2 class="cd-title">手调排版 vs 流水线出稿</h2></div>
@@ -132,7 +200,7 @@ const replies = {
     <div class="cd-table-card"><table class="cd-table"><thead><tr><th>方式</th><th>耗时与痛点</th></tr></thead><tbody><tr><td class="is-bold">以前手调</td><td>写完再调字号、行距、配色，半小时起</td></tr><tr><td class="is-bold">现在自动</td><td>丢进固定主题模板，30 秒直接定稿</td></tr></tbody></table></div>
     <div class="cd-callout"><div class="cd-callout-line">核心不是工具多花哨，而是把风格先写死。</div></div>
   </div>
-  <div class="cd-footer"><span>@林月半子</span><span>02 / 06</span></div>
+  <div class="cd-footer"><span>@沐涵创作日记</span><span>02 / 06</span></div>
 </xhs-card>`,
       3: `<xhs-card page="3" kind="steps" heading="固定排版的三个动作">
   <div class="cd-header"><div class="mn-topbar"><span>实操步骤</span><span>03 / 06</span></div><h2 class="cd-title">固定排版的三个动作</h2></div>
@@ -143,7 +211,7 @@ const replies = {
       <li class="cd-step-item"><span class="cd-step-num">3</span><div class="cd-step-content"><div class="cd-step-title">导出前体检</div><div class="cd-step-desc">过一遍图片比例和结尾固定行</div></div></li>
     </ol>
   </div>
-  <div class="cd-footer"><span>@林月半子</span><span>03 / 06</span></div>
+  <div class="cd-footer"><span>@沐涵创作日记</span><span>03 / 06</span></div>
 </xhs-card>`,
       4: `<xhs-card page="4" kind="metrics" heading="切流水线后的真实变化">
   <div class="cd-header"><div class="dev-kicker">04 / REAL DATA</div><h2 class="cd-title">切流水线后的真实变化</h2></div>
@@ -156,7 +224,7 @@ const replies = {
       </div>
     </div>
   </div>
-  <div class="cd-footer"><span>@林月半子</span><span>04 / 06</span></div>
+  <div class="cd-footer"><span>@沐涵创作日记</span><span>04 / 06</span></div>
 </xhs-card>`,
       5: `<xhs-card page="5" kind="grid" heading="用起来最稳的四个设计">
   <div class="cd-header"><div class="dev-kicker">05 / HIGHLIGHTS</div><h2 class="cd-title">用起来最稳的四个设计</h2></div>
@@ -168,14 +236,14 @@ const replies = {
       <div class="cd-bento"><strong class="cd-bento-title">本地草稿</strong><p class="cd-bento-body">切 Tab 不丢未保存编辑</p></div>
     </div>
   </div>
-  <div class="cd-footer"><span>@林月半子</span><span>05 / 06</span></div>
+  <div class="cd-footer"><span>@沐涵创作日记</span><span>05 / 06</span></div>
 </xhs-card>`,
       6: `<xhs-card page="6" kind="end" heading="用好这条工作流的 3 个原则">
   <div class="cd-header"><span class="cd-accent-pill">抄作业清单</span><h2 class="cd-title">用好这条工作流的 3 个原则</h2></div>
   <div class="cd-main">
     <div class="cd-card cd-grow"><p class="cd-bento-body">1. 先定规则：选定一套主题坚持用 10 篇以上</p><p class="cd-bento-body">2. 再做派生：先过母稿再拆社媒卡片</p><p class="cd-bento-body">3. 最后复核：发前花 1 分钟对照体检提醒打钩</p></div>
   </div>
-  <div class="cd-footer"><span>@林月半子</span><span>06 / 06</span></div>
+  <div class="cd-footer"><span>@沐涵创作日记</span><span>06 / 06</span></div>
 </xhs-card>`,
     }
     return (req.targetCards || []).map(c => byPage[c.page] || '').filter(Boolean).join('\n')
@@ -234,11 +302,11 @@ const llm = {
   async prepareCall() {
     return {
       config: {},
-      async *stream({ messages }) {
+      async *stream({ messages, system }) {
         const { task } = messages[0].source
         const parts = Array.isArray(messages[0].content) ? messages[0].content : []
         const userText = parts.find(p => p?.type === 'text')?.text ?? String(messages[0].content ?? '')
-        const text = replies[task](userText)
+        const text = replies[task](userText, system)
         for (let i = 0; i < text.length; i += 24) {
           await new Promise(resolve => setTimeout(resolve, task === 'draft' ? 40 : 8))
           yield { type: 'text-delta', text: text.slice(i, i + 24) }
@@ -257,7 +325,7 @@ const services = {
 // 假的朱雀接口：密钥填 bad 报 401；含「不仅」的那行判 AI，含「值得一提」的判疑似，其余判人工
 const fetchImpl = async (url, init) => {
   const send = (status, body) => ({ ok: status < 300, status, text: async () => JSON.stringify(body) })
-  if (url === 'https://registry.npmjs.org/dsh-wechat-studio/latest' || url === 'https://registry.npmmirror.com/dsh-wechat-studio/latest') {
+  if (url === 'https://registry.npmjs.org/dsh-muhan-studio/latest' || url === 'https://registry.npmmirror.com/dsh-muhan-studio/latest') {
     return Response.json({ version: process.env.DEV_LATEST_VERSION || currentVersion })
   }
   if (url === 'https://ark.cn-beijing.volces.com/api/v3/images/generations') {
@@ -266,9 +334,14 @@ const fetchImpl = async (url, init) => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAF4AAAAoCAIAAAD4y9rlAAAAWUlEQVR4nO3QMQ0AIADAMPwrRAIfFjDAw8WOJhOwdOw1dW18P8iGBg0aNGjQNEODBg0aNGiaoUGDBg0aNM3QoEGDBg2aZmjQoEGDBk0zNGjQoEGDphkaNO8dEZFsmj6pfb8AAAAASUVORK5CYII='
     return { ok: true, status: 200, json: async () => ({ data: [{ b64_json: png }] }) }
   }
+  if (String(url).startsWith('https://api.weixin.qq.com/')) {
+    throw new Error('在线预览是演示环境，不能推送草稿箱，也不要在这里填真实 AppID/AppSecret；真实推送请用本地真实版。')
+  }
   if (url === 'https://api.cloudinary.com/v1_1/demo/image/upload') {
     return Response.json({ secure_url: 'https://res.cloudinary.com/demo/image/upload/v1/inline-demo.png' })
   }
+  // 热点榜公开接口走真实网络（只放行热榜域名，其余仍走假模型/拦截）。
+  if (/^https:\/\/(weibo\.com|top\.baidu\.com|www\.toutiao\.com|www\.douyin\.com|www\.ithome\.com|trends24\.in|getdaytrends\.com|xbangdan\.com|www\.qbitai\.com)\//.test(url)) return fetch(url, init)
   // 自定义生图接口指向本机时走真实网络，方便配合本地兼容服务联调。
   if (/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url)) return fetch(url, init)
   if (init.headers?.authorization === 'Bearer bad') return send(401, { error: { message: 'invalid api key' } })
@@ -300,8 +373,34 @@ const FILES = {
 }
 
 const port = Number(process.env.PORT || 4173)
+const previewPassword = process.env.PREVIEW_PASSWORD || ''
+const expectedAuth = previewPassword
+  ? 'Basic ' + Buffer.from(`preview:${previewPassword}`).toString('base64')
+  : ''
 createServer(async (req, res) => {
+  if (expectedAuth && req.headers.authorization !== expectedAuth) {
+    res.writeHead(401, { 'www-authenticate': 'Basic realm="wechat-studio-preview"' })
+    return res.end('需要预览密码')
+  }
   const path = new URL(req.url, 'http://local').pathname
+  if (previewMode && req.method === 'POST' && path === '/wechat-studio/settings') {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    let body = {}
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { body = {} }
+    const replay = Readable.from([Buffer.from(JSON.stringify(stripPreviewSecrets(body)))])
+    replay.method = req.method
+    replay.url = req.url
+    replay.headers = req.headers
+    return handler(replay, res)
+  }
+  if (previewMode && req.method === 'POST'
+    && (path === '/wechat-studio/wechat/verify'
+      || path.startsWith('/wechat-studio/cloud/secrets/')
+      || (path === '/wechat-studio/backup/restore' && new URL(req.url, 'http://local').searchParams.get('secrets') === '1'))) {
+    res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' })
+    return res.end(JSON.stringify({ error: '在线预览是演示环境，不能验证或保存真实凭证；真实推送请用本地真实版。' }))
+  }
   if (path.startsWith('/wechat-studio')) return handler(req, res)
   if (FILES[path]) {
     res.setHeader('content-type', 'text/javascript; charset=utf-8')
@@ -309,4 +408,4 @@ createServer(async (req, res) => {
   }
   res.setHeader('content-type', 'text/html; charset=utf-8')
   res.end(PAGE)
-}).listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${port}`))
+}).listen(port, process.env.HOST || '127.0.0.1', () => console.log(`http://127.0.0.1:${port}`))

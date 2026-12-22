@@ -13,6 +13,7 @@ import { COVER_STYLES, CUSTOM_COVER_STYLE_LIMITS, resolveCoverStyleName } from '
 // 稿面：左边对话改稿，中间是稿子和纸边批注，右边是标题、朱雀质检和导出。
 import React from 'react'
 import { cardMarkdown, emphasisFormats, formatSelection, insertFormats } from './editor-format.js'
+import { isLocalImageUrl } from '../src/local-image-url.js'
 import { ColophonSlipModal } from './colophon-slip.jsx'
 import { act, checkCloudBannerOnStartup, confirmAction, copyDetectionText, copyMarkdown, copyText, countCurrentParagraphDrafts, deleteArticle, deleteCustomCoverStyle, dismissCloudBanner, dispatchAntigravityCollab, getState, loadCoverStyles, loadInsights, loadLayout, loadRevisions, loadSettings, loadVersion, mutateGrowth, openColophonSlip, openCustomCoverStyleWizard, openStyleWizard, previewMarkdownReimport, refresh, reimportMarkdown, rememberArticleView, rememberLayoutPreview, replaceArticleText, retryAssetCleanup, runCloudBannerAction, setQuickCaptureOpen, setState, startCollabWatch, stopCollabWatch, toast, uploadImage, uploadReport, useAllTimeReads, useStudio } from './state.js'
 import { describeCloudBanner } from './cloud-sync-model.js'
@@ -34,6 +35,8 @@ import { buildDraftHome, canDeleteDraft, HOME_TABS, readMinutes, resolveHeroPlan
 import { FeedCardPreview } from './feed-preview.jsx'
 import { ArtTooltip, LayoutPanel, runSectionSubtitles, useArtTooltip } from './layout-panel.jsx'
 import { InsightsView } from './insights.jsx'
+import { BenchmarkView } from './benchmark.jsx'
+import { HotlistView } from './hotlist.jsx'
 import { buildDraftContext } from './insights-context-model.js'
 import { InlineDiagramDialog, InlineDiagramPane } from './inline-diagrams.jsx'
 import { MoreMenu, useKeepInView } from './style-row.jsx'
@@ -91,6 +94,8 @@ const ICONS = {
   coffee: 'M2.8 6.5h8.2v3.6a3.4 3.4 0 01-3.4 3.4H6.2a3.4 3.4 0 01-3.4-3.4V6.5zM11 7.5h1.2a1.6 1.6 0 010 3.2H11M5 3.6v1.3M7.4 3v1.9M9.8 3.6v1.3',
   openTab: 'M2.5 3.5h11v10h-11zM6.5 10.5l4-4M7.5 6.5h3v3',
   newspic: 'M1 8L5.2 2.2 9.4 8 5.2 13.8ZM6.6 8L10.8 2.2 15 8 10.8 13.8Z',
+  benchmark: 'M8 14a6 6 0 100-12 6 6 0 000 12zM8 11a3 3 0 100-6 3 3 0 000 6zM8 8h.01',
+  hotlist: 'M8.6 1.8c.4 2.3-.7 3.6-1.9 4.9C5.6 7.9 4.6 9 4.6 10.6a3.6 3.6 0 007.2 0c0-1.5-.8-2.6-1.7-3.8-.3 1-.9 1.7-1.7 2.1.5-2.3.4-4.8-.8-7.1z',
 }
 
 export function Icon({ name, size = 16 }) {
@@ -121,12 +126,14 @@ function inline(text) {
 function PaperImage({ src, caption, long }) {
   const [failed, setFailed] = React.useState(false)
   const description = caption && !/^image$/i.test(caption.trim()) ? caption : ''
-  let usable = false
-  try {
-    const url = new URL(src)
-    usable = ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
-  } catch {
-    // A local path or unfilled template has no browser-accessible source.
+  let usable = isLocalImageUrl(src)
+  if (!usable) {
+    try {
+      const url = new URL(src)
+      usable = ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
+    } catch {
+      // A local path or unfilled template has no browser-accessible source.
+    }
   }
   if (!usable || failed) {
     return <div className="ws-media">
@@ -145,12 +152,14 @@ function PaperGallerySlide({ item, index, total }) {
   const [failed, setFailed] = React.useState(false)
   const caption = item.caption.trim()
   const description = /^(image|img|图片)$/i.test(caption) ? '' : caption
-  let usable = false
-  try {
-    const url = new URL(item.src)
-    usable = ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
-  } catch {
-    // Unpreviewable URL falls back to placeholder card.
+  let usable = isLocalImageUrl(item.src)
+  if (!usable) {
+    try {
+      const url = new URL(item.src)
+      usable = ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password
+    } catch {
+      // Unpreviewable URL falls back to placeholder card.
+    }
   }
   return <div className={`ws-paper-gallery-item${total === 1 ? ' is-single' : ''}`}>
     {usable && !failed ? (
@@ -225,7 +234,16 @@ function BlockBody({ block, articleId, layoutPreferences, palette, onEdit }) {
     return <div className="ws-media">{unescapeMarkdown(text)}</div>
   }
   if (kind === 'rule') return <hr className="ws-rule" />
-  return <p className="ws-p">{text.split('\n').map((line, i) => <React.Fragment key={i}>{i ? <br /> : null}{inline(line)}</React.Fragment>)}</p>
+  const lines = text.split('\n')
+  if (lines.some(line => parseMarkdownImage(line.trim()))) {
+    // 旧文章里图片行与正文挤在同一块时，逐行渲染，图片行显示为图。
+    return <div className="ws-p">{lines.map((line, i) => {
+      const image = parseMarkdownImage(line.trim())
+      if (image) return <PaperImage key={i} src={image.src} caption={image.caption} long={image.title.toLowerCase() === 'long'} />
+      return line.trim() ? <p key={i} className="ws-p">{inline(line)}</p> : null
+    })}</div>
+  }
+  return <p className="ws-p">{lines.map((line, i) => <React.Fragment key={i}>{i ? <br /> : null}{inline(line)}</React.Fragment>)}</p>
 }
 
 // Keep unfinished edits separate from the saved article.
@@ -394,7 +412,7 @@ function CardInsert({ card, onInsert, onClose, onUpload }) {
   const heading = React.useId()
   const image = card.id === 'image' || card.id === 'long'
   const isLong = card.id === 'long'
-  const selectedUrl = image && /^https?:\/\/\S+$/i.test(card.selection)
+  const selectedUrl = image && (/^https?:\/\/\S+$/i.test(card.selection) || isLocalImageUrl(card.selection))
   const [title, setTitle] = React.useState(image && !selectedUrl ? card.selection.replace(/\s+/g, ' ') : '')
   const [value, setValue] = React.useState(!image || selectedUrl ? card.selection : '')
   const [promptStyle, setPromptStyle] = React.useState(() => (card.id === 'promptbox' || card.id === 'promptmin' ? card.id : 'prompt'))
@@ -421,8 +439,8 @@ function CardInsert({ card, onInsert, onClose, onUpload }) {
   }, [file])
 
   const trimmedUrl = value.trim()
-  let validRemoteUrl = ''
-  if (trimmedUrl && !/\s/.test(trimmedUrl)) {
+  let validRemoteUrl = isLocalImageUrl(trimmedUrl) ? trimmedUrl.replace(/^\//, '') : ''
+  if (!validRemoteUrl && trimmedUrl && !/\s/.test(trimmedUrl)) {
     try {
       const parsed = new URL(trimmedUrl)
       if (['https:', 'http:'].includes(parsed.protocol) && !parsed.username && !parsed.password) validRemoteUrl = parsed.href
@@ -1045,7 +1063,7 @@ function GalleryInsert({ card, onInsert, onClose, onUpload }) {
   const [label, setLabel] = React.useState(existingGallery?.label ?? '')
   const [items, setItems] = React.useState(() => {
     if (existingGallery) return existingGallery.items.map(item => ({ key: ++seq.current, file: null, previewUrl: '', src: item.src, caption: item.caption }))
-    const urls = String(card.selection ?? '').split(/\r?\n/).map(line => line.trim()).filter(line => /^https?:\/\/\S+$/i.test(line))
+    const urls = String(card.selection ?? '').split(/\r?\n/).map(line => line.trim()).filter(line => /^https?:\/\/\S+$/i.test(line) || isLocalImageUrl(line))
     return urls.map(src => ({ key: ++seq.current, file: null, previewUrl: '', src, caption: '' }))
   })
   const [urlInput, setUrlInput] = React.useState('')
@@ -1103,6 +1121,7 @@ function GalleryInsert({ card, onInsert, onClose, onUpload }) {
     const lines = String(raw ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     const added = []
     for (const line of lines) {
+      if (isLocalImageUrl(line)) { added.push({ key: ++seq.current, file: null, previewUrl: '', src: line.replace(/^\//, ''), caption: '' }); continue }
       let parsed
       try { parsed = new URL(line) } catch { throw new Error(`图片地址无效：${line}`) }
       if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) {
@@ -4761,6 +4780,8 @@ const MODULES = [
   { id: 'newspic', label: '贴图', icon: 'newspic' },
   { id: 'images', label: '图库', icon: 'images' },
   { id: 'schedule', label: '排期', icon: 'schedule' },
+  { id: 'hotlist', label: '热点', icon: 'hotlist' },
+  { id: 'benchmark', label: '对标', icon: 'benchmark' },
   { id: 'insights', label: '复盘', icon: 'insights', title: '复盘', lead: '导入公众号后台导出的数据，看哪种写法读的人更多。', points: ['单篇阅读、账号每日趋势按篇对比', '成稿时记下的标题套路、横幅和皮肤，可以拿来比较', '从数据里提炼出的规则，确认后写进写作 skill'] },
   { id: 'skills', label: '技能', icon: 'skills' },
 ]
@@ -5432,7 +5453,7 @@ function DraftHome({ data }) {
       if (result.assetCleanup?.ok === false) {
         toast(result.warnings[0] || '稿件已删除，但部分附件未能清理，已记录以便稍后重试。', true)
       } else {
-        toast('已永久删除归档稿件')
+        toast('已永久删除稿件')
       }
     }
   }
@@ -5659,16 +5680,16 @@ function DraftHome({ data }) {
           role="presentation"
           onClick={event => { if (event.target === event.currentTarget && !deleting) setDeleteTarget(null) }}
         >
-          <div className="ws-dialog ws-delete-article-dialog" role="dialog" aria-modal="true" aria-label="永久删除归档稿件">
+          <div className="ws-dialog ws-delete-article-dialog" role="dialog" aria-modal="true" aria-label="永久删除稿件">
             <div className="ws-dialog-head">
-              <h2 className="ws-dialog-title">永久删除归档稿件</h2>
+              <h2 className="ws-dialog-title">永久删除稿件</h2>
               <button type="button" className="ws-icon-btn" aria-label="关闭" disabled={deleting} onClick={() => setDeleteTarget(null)}><Icon name="close" /></button>
             </div>
             <p className="ws-delete-article-lead">
               确定永久删除<strong>「{cleanDisplayTitle(activeDeleteTarget.title) || '未命名文章'}」</strong>吗？
             </p>
             <p className="ws-muted ws-small">
-              删除后将移除这篇稿件的正文、修订记录、封面、插图与派生内容，且无法恢复。如需继续保留，请取消或先恢复稿件。
+              删除后将移除这篇稿件的正文、修订记录、封面、插图与派生内容，且无法恢复。只想收起来不删，请取消后用「归档」。
             </p>
             <div className="ws-dialog-foot">
               <button type="button" className="ws-btn" disabled={deleting} onClick={() => setDeleteTarget(null)}>取消</button>
@@ -5821,6 +5842,8 @@ export function Studio({ onOpenPlugin }) {
   }
   else if (item.id === 'newspic') content = <NewspicHomeView data={data} />
   else if (item.id === 'images') content = <LibraryView />
+  else if (item.id === 'hotlist') content = <HotlistView />
+  else if (item.id === 'benchmark') content = <BenchmarkView />
   else if (item.id === 'insights') content = <InsightsView />
   else if (item.id === 'schedule') content = <ScheduleView data={data} />
   else if (item.id === 'skills') content = <SkillsView />

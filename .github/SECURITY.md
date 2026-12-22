@@ -24,7 +24,7 @@
 
 请优先通过 GitHub 仓库的 **Security → Advisories → Report a vulnerability**（Private Vulnerability Reporting）私密提交报告：
 
-https://github.com/lqshow/dsh-wechat-studio/security/advisories/new
+https://github.com/caotanglq/dsh-muhan-studio/security/advisories/new
 
 提交时请尽量附带：
 

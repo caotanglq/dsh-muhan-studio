@@ -2,6 +2,7 @@
 // 图库读时聚合：从稿件现有字段拼出图片列表，不复制文件、不改稿件结构。
 import { coverRuns } from './duplicate-article.js'
 import { markdownImageDestinations } from './markdown-images.js'
+import { isLocalImageUrl } from './local-image-url.js'
 
 export const LIBRARY_KINDS = ['cover', 'inline', 'body', 'asset']
 const PREP_ASSET_RE = /^prep-assets[/\\]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(png|jpg|gif|webp)$/i
@@ -18,7 +19,7 @@ export function refKey(ref) {
 
 export function bodyImageUrl(src) {
   const value = String(src ?? '')
-  if (/^(?:https?:|data:image\/)/i.test(value)) return value
+  if (/^(?:https?:|data:image\/)/i.test(value) || isLocalImageUrl(value)) return value
   const prep = PREP_ASSET_RE.exec(value)
   if (prep) return `wechat-studio/prep/assets?${new URLSearchParams({ id: prep[1].toLowerCase(), ext: prep[2].toLowerCase() })}`
   return ''

@@ -1732,9 +1732,11 @@ function check(md, htmlBody, banner, stat) {
   const imgs = re(String.raw`!\[[^\]]*\]\(<?([^)\s>]+)`).findall(md)
   stat['图片'] = imgs.length
   const temp = imgs.filter(u => TEMP_IMG.search(u))
-  const local = imgs.filter(u => !u.startsWith('http') && !temp.includes(u))
+  const localHost = imgs.filter(u => u.startsWith('wechat-studio/local-images'))
+  const local = imgs.filter(u => !u.startsWith('http') && !temp.includes(u) && !localHost.includes(u))
   const other = imgs.filter(u => u.startsWith('http') && !u.includes('mmbiz.qpic.cn') && !temp.includes(u))
   if (temp.length) issues.push(`${temp.length} 张图是飞书临时链接，粘进公众号会丢，发布前换成公众号图库地址`)
+  if (localHost.length) issues.push(`${localHost.length} 张图在本地图床：推送草稿箱时会自动上传到公众号图床；但用「复制全文」粘贴会丢图，请走推送草稿箱`)
   if (local.length) issues.push(`${local.length} 张图是本地路径或 base64，粘进公众号会丢：${slice(local[0], 0, 60)}…`)
   if (other.length) issues.push(`${other.length} 张图在外部图床，公众号会尝试转存，失败的要手动重传`)
   if (get(stat, '视频占位')) issues.push(`${stat['视频占位']} 处视频占位，需要在公众号里手动插视频或删掉`)

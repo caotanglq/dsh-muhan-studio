@@ -92,7 +92,7 @@ export function describeCoverSelectionStatus(settings, {
   return { tone: 'muted', label: `当前选中：${target} · ${missingLabel}` }
 }
 
-const IMAGE_HOST_NAMES = { cloudinary: 'Cloudinary', r2: 'Cloudflare R2' }
+const IMAGE_HOST_NAMES = { local: '本地图床', cloudinary: 'Cloudinary', r2: 'Cloudflare R2' }
 
 /**
  * 图床页右上角状态：已保存且配齐为「当前生效」，切换未保存为「保存后生效」，否则提示待完善。
@@ -101,7 +101,7 @@ const IMAGE_HOST_NAMES = { cloudinary: 'Cloudinary', r2: 'Cloudflare R2' }
  */
 export function describeImageHostStatus(settings, hostId = null) {
   if (!settings) return { tone: 'muted', label: '' }
-  const saved = settings.imageHost === 'r2' ? 'r2' : 'cloudinary'
+  const saved = settings.imageHost === 'r2' || settings.imageHost === 'cloudinary' ? settings.imageHost : 'local'
   const active = hostId ?? saved
   const name = IMAGE_HOST_NAMES[active]
   if (active !== saved) return { tone: 'pending', label: `保存后生效：${name}` }
@@ -141,7 +141,9 @@ export function computeReadinessSummary(settings, { coverProvider = null, portra
     cover: Boolean(settings[pMeta.keySetField]),
     storage: settings.imageHost === 'r2'
       ? Boolean(settings.r2?.accountId && settings.r2?.accessKeyId && settings.r2?.bucket && settings.r2?.publicBaseUrl && settings.r2?.secretAccessKeySet)
-      : Boolean(settings.cloudinary?.cloudName && settings.cloudinary?.apiKey && settings.cloudinary?.apiSecretSet),
+      : settings.imageHost === 'cloudinary'
+        ? Boolean(settings.cloudinary?.cloudName && settings.cloudinary?.apiKey && settings.cloudinary?.apiSecretSet)
+        : true,
     quality: Boolean(settings.zhuqueKeySet),
     mp: Boolean(settings.mp?.appSecretSet),
   }
@@ -227,7 +229,7 @@ export function computeDirtyPages(settings, draft) {
   const storageChanged = (cloud.cloudName !== undefined && cloud.cloudName !== (settings.cloudinary?.cloudName ?? ''))
     || (cloud.apiKey !== undefined && cloud.apiKey !== (settings.cloudinary?.apiKey ?? ''))
     || Boolean((cloud.apiSecret ?? '').trim())
-    || (draft.imageHost != null && draft.imageHost !== (settings.imageHost ?? 'cloudinary'))
+    || (draft.imageHost != null && draft.imageHost !== (settings.imageHost ?? 'local'))
     || Object.entries(draft.r2 ?? {}).some(([field, value]) => (field === 'secretAccessKey' ? Boolean(value.trim()) : value !== (settings.r2?.[field] ?? '')))
   if (storageChanged) dirty.push('storage')
 

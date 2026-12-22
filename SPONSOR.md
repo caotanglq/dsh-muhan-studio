@@ -1,20 +1,20 @@
 <div align="center">
   <h1>请作者喝杯咖啡 ☕</h1>
-  <p><sub>SUPPORT WECHAT STUDIO · VOLUNTARY SPONSORSHIP</sub></p>
+  <p><sub>SUPPORT MUHAN STUDIO · VOLUNTARY SPONSORSHIP</sub></p>
 </div>
 
-「**公众号成稿台（dsh-wechat-studio）**」基于 MIT 协议完全免费开源。如果你每天写稿、改段、做封面、排公众号或一稿多发时，这套工具确实帮你省下了时间，欢迎自愿请作者喝杯咖啡，支持项目持续维护与迭代。
+「**沐涵成稿台（dsh-muhan-studio）**」基于 MIT 协议完全免费开源。如果你每天找选题、写稿、改段、做封面、排公众号或一稿多发时，这套工具确实帮你省下了时间，欢迎自愿请作者喝杯咖啡，支持项目持续维护与迭代。
 
 <p align="center">
-  <img src="docs/assets/wechat-sponsor.jpg" width="260" alt="微信赞赏码：林月半子"><br>
-  <sub>微信扫码赞赏 · <b>林月半子</b></sub>
+  <img src="docs/assets/wechat-sponsor.jpg" width="260" alt="微信赞赏码：草堂"><br>
+  <sub>微信扫码赞赏 · <b>草堂</b>（沐涵创作日记）</sub>
 </p>
 
 ## 同样很棒的免费支持方式
 
-- 给 [lqshow/dsh-wechat-studio](https://github.com/lqshow/dsh-wechat-studio) 点一颗 **Star**
-- 把项目推荐给同样在写公众号或小红书的朋友
-- 遇到 Bug 或有好点子，欢迎提 [Issue](https://github.com/lqshow/dsh-wechat-studio/issues) 或 PR
+- 给 [caotanglq/dsh-muhan-studio](https://github.com/caotanglq/dsh-muhan-studio) 点一颗 **Star**
+- 关注公众号「**沐涵创作日记**」，把项目推荐给同样在写公众号或小红书的朋友
+- 遇到 Bug 或有好点子，欢迎提 [Issue](https://github.com/caotanglq/dsh-muhan-studio/issues) 或 PR
 
 ## 说明
 

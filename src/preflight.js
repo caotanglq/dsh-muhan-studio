@@ -1,6 +1,7 @@
 // 发布防踩坑体检：纯 JS、零模型成本、100% 确定性。
 // 作为 DSH 面板与独立 CLI 的唯一体检事实来源，不改动 vendor/layout/layout.js 的 renderPage。
 import { blockKind, plainOf, splitMarkdown } from './article.js'
+import { isLocalImageUrl } from './local-image-host.js'
 import { MAX_MP_TITLE, MAX_TITLE } from './wechat-meta.js'
 
 export const MAX_WECHAT_TITLE = MAX_TITLE
@@ -285,11 +286,25 @@ export function runPreflight(input = {}, options = {}) {
     // 2a. 图片检查（飞书临时图 / 本地或 base64 图）
     const feishuUrls = []
     const localImgs = []
+    const localHostImgs = []
     for (const match of noInlineCode.matchAll(IMG_RE)) {
       const src = match[1].trim()
       stats.images += 1
       if (TEMP_IMG_RE.test(src)) feishuUrls.push(src)
+      else if (isLocalImageUrl(src)) localHostImgs.push(src)
       else if (!/^https?:\/\//i.test(src)) localImgs.push(src)
+    }
+    if (localHostImgs.length) {
+      items.push({
+        id: 'local-host-image',
+        severity: 'warn',
+        category: 'media',
+        title: `第 ${number} 段包含 ${localHostImgs.length} 张本地图床图片`,
+        detail: '推送草稿箱时会自动上传到公众号图床；但用「复制全文」粘贴到公众号编辑器时本地图片不会显示，请改用推送草稿箱。',
+        blockId: block.id,
+        blockNumber: number,
+        matches: localHostImgs.slice(0, 3),
+      })
     }
     if (feishuUrls.length) {
       items.push({

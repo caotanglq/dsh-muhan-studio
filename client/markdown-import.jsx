@@ -1,6 +1,7 @@
 import React from 'react'
 import { cleanImportedMarkdown, plainOf, splitMarkdown } from '../src/article.js'
-import { countMarkdownImages, feishuImageUrls } from '../src/markdown-images.js'
+import { countMarkdownImages, feishuImageUrls, localImageRefs, replaceLocalImageRefs } from '../src/markdown-images.js'
+import { uploadImportImage } from './state.js'
 import { AnimatedNumber } from './motion.jsx'
 
 export function MarkdownImportFields({ Icon, value, onChange, locked, reading, onReadingChange, studio = false }) {
@@ -11,28 +12,54 @@ export function MarkdownImportFields({ Icon, value, onChange, locked, reading, o
   const inputId = React.useId()
   const disabled = locked || reading
   const readFiles = async files => {
-    if (disabled || !files.length) return
-    if (files.length !== 1 || !/\.(md|markdown)$/i.test(files[0].name)) {
-      setFileError('请选择一个 .md 或 .markdown 文件。')
+    const list = [...files]
+    if (disabled || !list.length) return
+    const mdFiles = list.filter(f => /\.(md|markdown)$/i.test(f.name))
+    const imageFiles = list.filter(f => /\.(png|jpe?g|gif|webp)$/i.test(f.name))
+    if (mdFiles.length > 1) {
+      setFileError('一次只能导入一篇文章，请只选一个 .md 文件（配图可以多选）。')
       return
     }
-    const file = files[0]
-    if (file.size >= 2_000_000) {
+    if (!mdFiles.length && !imageFiles.length) {
+      setFileError('请选择 .md 文章文件，Obsidian 配图可连同图片一起选。')
+      return
+    }
+    if (!mdFiles.length && !value.trim()) {
+      setFileError('先载入或粘贴文章，再选择配图文件。')
+      return
+    }
+    const file = mdFiles[0]
+    if (file && file.size >= 2_000_000) {
       setFileError('文件过大，请拆成较小的 Markdown 文件后再导入。')
       return
     }
     setFileError('')
     onReadingChange(true)
     try {
-      const text = await file.text()
-      if (!text.trim()) {
-        setFileError('这个 Markdown 文件没有内容。')
-        return
+      let text = value
+      if (file) {
+        text = cleanImportedMarkdown(await file.text())
+        if (!text.trim()) {
+          setFileError('这个 Markdown 文件没有内容。')
+          return
+        }
       }
-      onChange(cleanImportedMarkdown(text))
-      setFileName(file.name)
-    } catch {
-      setFileError('读取文件失败，请重新选择。')
+      if (imageFiles.length) {
+        const urlByName = new Map()
+        for (const image of imageFiles) {
+          if (image.size > 10 * 1024 * 1024) throw new Error(`「${image.name}」超过 10 MB，请压缩后再选。`)
+          urlByName.set(image.name.toLowerCase(), await uploadImportImage(image))
+        }
+        text = replaceLocalImageRefs(text, urlByName)
+      }
+      onChange(text)
+      if (file) setFileName(file.name)
+      const missing = [...new Set(localImageRefs(text).map(ref => ref.name))]
+      if (missing.length) {
+        setFileError(`还有 ${missing.length} 张配图没导入：${missing.join('、')}。把这些图片文件一起拖进来或点「选择 .md / 配图」补选。`)
+      }
+    } catch (err) {
+      setFileError(err?.message || '读取文件失败，请重新选择。')
     } finally {
       onReadingChange(false)
     }
@@ -62,6 +89,7 @@ export function MarkdownImportFields({ Icon, value, onChange, locked, reading, o
       readMins: Math.max(1, Math.round(chars / 400)),
       images: countMarkdownImages(blocks),
       transfers: feishuImageUrls(blocks.map(text => ({ text }))).length,
+      missingImages: [...new Set(localImageRefs(value).map(ref => ref.name))],
     }
   }, [value])
 
@@ -94,12 +122,12 @@ export function MarkdownImportFields({ Icon, value, onChange, locked, reading, o
                 onClick={() => fileInput.current?.click()}
               >
                 <Icon name="upload" size={13} />
-                <span>{reading ? '正在读取…' : fileName ? '更换文件' : '选择 .md 文件'}</span>
+                <span>{reading ? '正在读取…' : '选择 .md / 配图'}</span>
               </button>
               <input
                 ref={fileInput}
                 type="file"
-                accept=".md,.markdown"
+                accept=".md,.markdown,image/png,image/jpeg,image/gif,image/webp" multiple
                 hidden
                 onChange={event => {
                   void readFiles(event.target.files)
@@ -117,12 +145,12 @@ export function MarkdownImportFields({ Icon, value, onChange, locked, reading, o
               readOnly={disabled}
               rows={11}
               value={value}
-              placeholder={'粘贴 Markdown 正文，或直接把 .md 文件拖到这里…\n\n支持 # 一级标题、正文段落、图片、横滑图集与飞书外链图片自动转存。'}
+              placeholder={'粘贴 Markdown 正文，或把 .md 文件连同配图一起拖到这里…\n\nObsidian 的 ![[配图.jpg]] 引用：把图片文件一起拖进来会自动配对导入。'}
               onChange={event => onChange(event.target.value)}
             />
             {dragging ? (
               <div className="ws-new-drop-overlay" aria-hidden="true">
-                <span>松手载入 .md 文件</span>
+                <span>松手载入文章与配图</span>
               </div>
             ) : null}
           </div>
@@ -172,6 +200,12 @@ export function MarkdownImportFields({ Icon, value, onChange, locked, reading, o
                 </div>
               </dl>
 
+              {preview.missingImages.length ? (
+                <div className="ws-new-transfer is-pending">
+                  <Icon name="upload" size={14} />
+                  <span>{preview.missingImages.length} 张配图还没导入：{preview.missingImages.join('、')}。把图片文件拖进来即可配对。</span>
+                </div>
+              ) : null}
               <div className={`ws-new-transfer${preview.transfers ? ' is-pending' : ''}`}>
                 <Icon name={preview.transfers ? 'upload' : 'check'} size={14} />
                 <span>
@@ -206,7 +240,7 @@ export function MarkdownImportFields({ Icon, value, onChange, locked, reading, o
           <button type="button" className="ws-btn" disabled={disabled} onClick={() => fileInput.current?.click()}>
             <Icon name="upload" />{reading ? '正在读取…' : fileName ? '更换文件' : '选择文件'}
           </button>
-          <input ref={fileInput} type="file" accept=".md,.markdown" hidden onChange={event => {
+          <input ref={fileInput} type="file" accept=".md,.markdown,image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={event => {
             void readFiles(event.target.files)
             event.target.value = ''
           }} />

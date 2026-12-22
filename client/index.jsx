@@ -1,4 +1,4 @@
-// dsh-wechat-studio 浏览器半片：侧栏入口 + main 面板。
+// dsh-muhan-studio 浏览器半片：侧栏入口 + main 面板。
 import React from 'react'
 import iconUrl from '../icon.svg'
 import { Studio } from './app.jsx'
@@ -6,7 +6,7 @@ import { refresh, useStudio } from './state.js'
 import css from './styles.css'
 
 const PANEL_ID = 'wechat-studio'
-const LABEL = '公众号成稿台'
+const LABEL = '沐涵成稿台'
 
 function Panel({ onOpenPlugin }) {
   const uiSkin = useStudio(s => s.uiSkinPreview ?? s.uiSkin)
@@ -41,7 +41,7 @@ export function apply(ctx) {
     try {
       const navigation = ctx.get('pluginNavigation')
       if (typeof navigation?.openBundle !== 'function') return false
-      navigation.openBundle('dsh-wechat-studio')
+      navigation.openBundle('dsh-muhan-studio')
       return true
     } catch {
       return false

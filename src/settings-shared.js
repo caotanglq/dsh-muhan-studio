@@ -1,12 +1,18 @@
 // 前后端共用的设置默认值与文本清洗规则：纯函数、零 Node/DOM 依赖，确保前后端校验与计数完全一致。
 
 export const DEFAULT_BRAND = {
-  author: '林月半子的AI笔记',
-  slogan: '我是林月半子，教你用AI干掉90%的重复劳动',
+  author: '沐涵创作日记',
+  slogan: '我是草堂，90 后 AI 学习者，分享自己使用的和学习的 AI 知识和工具',
 }
 
 // 每篇都一样的固定句：检测时整行去掉，避免和正文混进同一个片段把分数拉高
-export const DEFAULT_FIXED_LINES = ['设为「星标」', '教你用AI干掉90%的重复劳动']
+export const DEFAULT_FIXED_LINES = ['设为「星标」', '分享自己使用的和学习的 AI 知识和工具']
+
+// 二创改名前上游的默认品牌：老用户设置里存的是它且未主动改过时，自动迁移到新默认。
+export const LEGACY_DEFAULT_BRAND = {
+  author: '林月半子的AI笔记',
+  slogan: '我是林月半子，教你用AI干掉90%的重复劳动',
+}
 
 export function cleanFixedLines(value) {
   if (!Array.isArray(value)) return null

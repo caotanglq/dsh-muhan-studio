@@ -47,7 +47,13 @@ export function splitMarkdown(markdown, { bodyOnly = false } = {}) {
       continue
     }
     if (!fence && !line.trim()) flush()
-    else current.push(line)
+    else if (!fence && (/^!\[(?:\\.|[^\]\\])*\]\(<?[^\s>)]+>?(?:\s+"[^"]*")?\)\s*$/.test(line.trim())
+      || /^!\[\[[^\]]+\]\]\s*$/.test(line.trim()))) {
+      // Obsidian 常见写法：图片行与正文/其他图片之间没有空行，单独成块才能渲染成图。
+      flush()
+      current.push(line.trim())
+      flush()
+    } else current.push(line)
   }
   flush()
   let title = ''

@@ -677,7 +677,7 @@ test('飞书 Markdown 导入：先打开稿面，后台上传去重，预览更�
   const cdn = 'https://res.cloudinary.com/demo/image/upload/example.png'
   const source = '# 标题\n\n![一](<'+ url +'> "说明")\n\n![二]('+ url +')\n\n```md\n![例子]('+ url +')\n```'
   const config = { cloudName: 'demo', apiKey: 'key', apiSecret: 'local-secret' }
-  const settings = publicSettings(await updateSettings(store.root, { cloudinary: config }))
+  const settings = publicSettings(await updateSettings(store.root, { cloudinary: config, imageHost: 'cloudinary' }))
   assert.equal(settings.cloudinary.apiSecretSet, true)
   assert.ok(!JSON.stringify(settings).includes(config.apiSecret))
   let calls = 0

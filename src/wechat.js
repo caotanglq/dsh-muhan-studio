@@ -7,6 +7,7 @@ import { isIP } from 'node:net'
 import { computeWechatCrop1x1, coverSquareFocusOf, deriveDigest, deriveDraftTitle, latestCover, MAX_TITLE, sliceUtf16Safe, sliceWechatAuthor } from './wechat-meta.js'
 import { imageDimensions } from './image-meta.js'
 import { detectImageFormat } from './cloudinary.js'
+import { isLocalImageUrl } from './local-image-host.js'
 
 export { latestCover }
 
@@ -397,12 +398,12 @@ export function isWechatImageUrl(url) {
   }
 }
 
-/** 从排版 HTML 里挑出要转存的图：http(s) 地址、不是公众号自己的图、不是 data: 内联图。 */
+/** 从排版 HTML 里挑出要转存的图：http(s) 地址与本地图床地址，不是公众号自己的图、不是 data: 内联图。 */
 export function contentImageUrls(html) {
   const urls = new Set()
   for (const match of String(html).matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) {
     const url = match[1].trim()
-    if (/^https?:\/\//.test(url) && !isWechatImageUrl(url) && !urls.has(url) && urls.size < MAX_CONTENT_IMAGES) urls.add(url)
+    if (((/^https?:\/\//.test(url) && !isWechatImageUrl(url)) || isLocalImageUrl(url)) && !urls.has(url) && urls.size < MAX_CONTENT_IMAGES) urls.add(url)
   }
   return [...urls]
 }
@@ -717,7 +718,7 @@ export async function pushWechatDraft({
     author: sliceWechatAuthor(settings.mp?.author),
     digest: deriveDigest(article).text,
     content: rewritten,
-    content_source_url: '',
+    content_source_url: String(article.sourceUrl ?? '').trim(),
     thumb_media_id: thumb,
     ...(picCrop1x1 ? { pic_crop_1_1: picCrop1x1 } : {}),
     need_open_comment: 1,

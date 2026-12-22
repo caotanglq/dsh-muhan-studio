@@ -3,22 +3,21 @@ import React from 'react'
 import sponsorQr from './assets/wechat-sponsor.webp'
 import { DialogIcon } from './model-dialog.jsx'
 import { useDialogClose } from './motion.jsx'
-import { copyText, setState } from './state.js'
+import { setState } from './state.js'
 
 const SPONSOR_NOTE = '每一份支持，都是我持续更新的动力。'
-const AUTHOR_WECHAT = 'cloud-native-101'
-const REPO_URL = 'https://github.com/lqshow/dsh-wechat-studio'
+const REPO_URL = 'https://github.com/caotanglq/dsh-muhan-studio'
 
 export function SponsorCard() {
   return (
     <div className="ws-st-sponsor-card">
       <div className="ws-sp-qr-mat ws-st-sponsor-qr">
-        <img src={sponsorQr} width={132} height={132} alt="微信赞赏码：林月半子" />
+        <img src={sponsorQr} width={132} height={132} alt="微信赞赏码：草堂" />
       </div>
       <div className="ws-st-sponsor-copy">
         <h5 className="ws-st-sponsor-title">请作者喝杯咖啡</h5>
         <p className="ws-st-sponsor-desc">
-          公众号成稿台基于 MIT 协议完全免费开源。如果它确实帮你省下了写稿、生图或排版的时间，欢迎微信扫码自愿赞赏，支持项目持续维护与打磨。
+          沐涵成稿台基于 MIT 协议完全免费开源。如果它确实帮你省下了选题、写稿、生图或排版的时间，欢迎微信扫码自愿赞赏，支持项目持续维护与打磨。
         </p>
         <p className="ws-st-sponsor-note">{SPONSOR_NOTE}</p>
       </div>
@@ -27,7 +26,6 @@ export function SponsorCard() {
 }
 
 export function SponsorDialog() {
-  const [copied, setCopied] = React.useState(false)
   const dialogRef = React.useRef(null)
   const timerRef = React.useRef(null)
   const { closing, requestClose: close } = useDialogClose(() => setState({ dialog: null }))
@@ -56,13 +54,6 @@ export function SponsorDialog() {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [close])
 
-  const copyWechat = async () => {
-    const ok = await copyText(AUTHOR_WECHAT, `已复制微信号：${AUTHOR_WECHAT}`)
-    if (!ok) return
-    setCopied(true)
-    if (timerRef.current) clearTimeout(timerRef.current)
-    timerRef.current = setTimeout(() => setCopied(false), 1600)
-  }
 
   return (
     <div
@@ -92,25 +83,16 @@ export function SponsorDialog() {
         <div className="ws-sp-body">
           <div className="ws-sp-qr-stage">
             <div className="ws-sp-qr-mat ws-sp-qr-large">
-              <img src={sponsorQr} width={212} height={212} alt="微信赞赏码：林月半子" />
+              <img src={sponsorQr} width={212} height={212} alt="微信赞赏码：草堂" />
             </div>
-            <p className="ws-sp-qr-caption">微信扫一扫 · <strong>林月半子</strong></p>
+            <p className="ws-sp-qr-caption">微信扫一扫 · <strong>草堂</strong></p>
           </div>
 
           <p className="ws-sp-desc">
-            公众号成稿台基于 MIT 协议完全免费开源。如果这套工作台确实帮你省下了写稿、配图或排版的时间，欢迎自愿请作者喝杯咖啡，支持项目持续迭代。
+            沐涵成稿台基于 MIT 协议完全免费开源。如果这套工作台确实帮你省下了选题、写稿、配图或排版的时间，欢迎自愿请作者喝杯咖啡，支持项目持续迭代。
           </p>
 
           <div className="ws-st-contact-pills ws-sp-links">
-            <button
-              type="button"
-              className={`ws-st-contact-pill${copied ? ' is-copied' : ''}`}
-              title="点击复制微信号"
-              onClick={copyWechat}
-            >
-              <DialogIcon name={copied ? 'check' : 'chat'} size={14} />
-              <span>微信 {AUTHOR_WECHAT}</span>
-            </button>
             <a
               className="ws-st-contact-pill"
               href={REPO_URL}
