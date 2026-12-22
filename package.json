@@ -1,6 +1,6 @@
 {
   "name": "dsh-muhan-studio",
-  "version": "0.4.17",
+  "version": "0.5.0",
   "description": "DeepSeek Harness 插件「沐涵成稿台」：公众号全流程工作台——热点榜与对标选题、备稿、按段改稿、朱雀质检、本地图床、排版预览与草稿箱直推。",
   "type": "module",
   "main": "src/host.js",

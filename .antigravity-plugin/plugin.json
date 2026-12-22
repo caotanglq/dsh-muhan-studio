@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "wechat-studio",
   "displayName": "沐涵成稿台",
-  "version": "0.4.17",
+  "version": "0.5.0",
   "description": "公众号全流程写作与多平台分发工作台：热点榜与对标选题、备稿纸条、按段改稿、朱雀质检、本地图床、公众号排版预览、封面与插图、一稿多发（小红书/即刻/X）及草稿箱推送。",
   "logo": "icon.svg",
   "suggestedPrompts": [

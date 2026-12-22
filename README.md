@@ -43,14 +43,14 @@
 
 ### 方式一：DeepSeek Harness 插件（推荐）
 
-本插件尚未发布到 npm，请用 GitHub 仓库方式安装（需要 DSH `>=0.2.1-rc.5 <0.4.0`，Node >= 20，pnpm，macOS / Windows / Linux 通用）：
+在 DeepSeek Harness「插件 → 添加插件」中搜索 **`dsh-muhan-studio`** 一键安装；或命令行安装（需要 DSH `>=0.2.1-rc.5 <0.4.0`，Node >= 20，pnpm，macOS / Windows / Linux 通用）：
 
 ```bash
 # 桌面版（安装前请完全退出 DeepSeek Harness，完成后重新打开）
-dsh plugin --profile desktop add github:caotanglq/dsh-muhan-studio
+dsh plugin --profile desktop add dsh-muhan-studio
 
 # 网页版（安装完成后重启 dsh web）
-dsh plugin --profile web add github:caotanglq/dsh-muhan-studio
+dsh plugin --profile web add dsh-muhan-studio
 ```
 
 首次安装若 pnpm 拦截构建脚本（prepare），按提示把打印的 key 加入 profile 目录 `pnpm-workspace.yaml` 的 `allowBuilds`，再重跑同一条命令。装完必须完全重启 DeepSeek Harness / dsh web，只刷新页面不够。
